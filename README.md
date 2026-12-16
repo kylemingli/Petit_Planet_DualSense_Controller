@@ -3,7 +3,9 @@
 > **仓库**：`Petit_Planet_DualSense_Controller`  
 > 《星布谷地》（*Petit Planet*）多协议原生手柄适配工作台（Windows EXE + Android APK）：USB/蓝牙直连 DualSense（含触控板四向手势与分半鼠标双模）、Xbox/国产手柄与 Switch Pro，内置 30 项全键位与 `LB/L1` 组合键防误触录制。
 
-> **当前版本：v1.3.2（2026-12-11）** — 配置持久化与键位重构版：键位改到 `%LOCALAPPDATA%\PetitPad` 统一保存并兼容旧文件迁移；新增建造模式 17 项动作与三组工具切换；B 键短按场景按钮（星海回家 / 拜访星球离开 / 普通场景手机）、长按手机；A 键 F 交互优先，配肥 / 收获肥料不再被多余鼠标左键打断。详见 [CHANGELOG.md](CHANGELOG.md)。
+> **本仓库（fork）**：基于上游 [chixialiangkong/Petit_Planet_DualSense_Controller](https://github.com/chixialiangkong/Petit_Planet_DualSense_Controller) 的 **V1.3.2** 独立维护分支，**不跟随上游 2.x 迭代**。本分支的改动见 [CHANGELOG.md](CHANGELOG.md) 顶部「1.32.1」条目。
+
+> **当前版本：v1.32.1（2026-12-17，fork 维护版）** — 基于上游 v1.3.2：建造层自动进出（`Y`→`K` 进 / 长按 `B`→`Esc` 出）、建造层 `LB` 按住右键、十字键四向 `1/2/3/4`、`B` 短按取消、遥望星空（键盘 `Y`）、星球建设改 `RB+Y`、工作台暗色主题。详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
