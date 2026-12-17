@@ -549,6 +549,8 @@ class InputSink:
         self._keys: set[int] = set()
         # 测试：实际发出键盘 F 时的整屏截图（默认关闭，见 EngineConfig.f_test_capture）。
         self.f_capture = FKeyCapture()
+        # 对话层测试：键盘 F 真正发出时通知 daemon（调用方检查层级后再触发识别）。
+        self.on_f_press = None
         self._left = False
         self._right = False
         self._middle = False
@@ -645,6 +647,9 @@ class InputSink:
         ok = self._key_raw(vk, down)
         if ok and down and vk == VK["F"]:
             self.f_capture.request()
+            callback = self.on_f_press
+            if callback is not None:
+                callback()
         return ok
 
     def _key_raw(self, vk: int, down: bool) -> bool:

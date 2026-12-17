@@ -10,6 +10,7 @@ import time
 
 from .bindings import ACTION_CATALOG, BindingStore, ChordResolver
 from .devices import GamepadManager, list_hid_pads
+from .dialogue_layer import AVAILABLE as DIALOGUE_AVAILABLE, DialogueLayer
 from .engine import Command, ConfigStore, Engine, EngineConfig
 from .frame_input import (
     CLICK_SUPPRESS_WINDOW as CLICK_SUPPRESS_WINDOW,
@@ -49,6 +50,10 @@ DISCONNECT_GRACE_FRAMES = 3  # 连续 3 帧读不到才松手，容忍蓝牙/USB
 MAX_DT_FRAMES = 2.0
 BAG_DIRECTION_MAX_WAIT = 0.55
 BAG_DIRECTIONS = frozenset({Button.DPAD_UP, Button.DPAD_DOWN, Button.DPAD_LEFT, Button.DPAD_RIGHT})
+# 对话层放行的动作：A 的三路输出（F / 左键 / Space）、长按 B 的 Esc、滚轮透传。
+DIALOGUE_ALLOWED_ACTIONS = frozenset({
+    "interact", "confirm_click", "vault", "phone", "wheel_up", "wheel_down",
+})
 
 
 def _log_runtime_error(text: str) -> None:
@@ -302,6 +307,9 @@ class Daemon:
         self.click_suppressor = ClickSuppressor()
         self.menu_capture = MenuCapture()
         self.menu_selection = MenuSelection()
+        # 对话层（测试）：F 触发识别；只在普通层生效，与建造层/旧菜单层互斥。
+        self.dialogue = DialogueLayer()
+        self._dialogue_b_latched = False
         self._menu_consuming = False
         self._menu_armed = False
         self._bag_direction: tuple[float, frozenset[Button]] | None = None
@@ -313,6 +321,7 @@ class Daemon:
         self._tool_cycle_latched = False
         self.touchpad = TouchpadProcessor()
         self.sink = InputSink()
+        self.sink.on_f_press = self._on_f_emitted
         self.devices = []
         self.index = index
         self._selected_device_id = ""
@@ -807,6 +816,37 @@ class Daemon:
         elif not cycling:
             self._tool_cycle_latched = False
 
+    def _on_f_emitted(self) -> None:
+        """键盘 F 真正发出时：只有普通层才让对话层开始 500ms 后识别。
+
+        建造层（Y→F 找角度）和旧菜单层都不触发，保证「菜单判断只在普通层生效」。
+        """
+        if not DIALOGUE_AVAILABLE or not self.engine.config.dialogue_layer:
+            return
+        if self._build_mode or self._menu_consuming:
+            return
+        self.dialogue.request_enter()
+
+    def _route_dialogue_input(
+        self, cmd: Command, tapped: set[str], held: set[str], now: float,
+    ) -> tuple[set[str], set[str]]:
+        """对话层：只放行 A（F/左键/Space）、滚轮透传与长按 B 的 Esc；↑/↓ 跳胶囊。"""
+        # RB+↑/↓ 是滚轮透传，不能同时当成跳胶囊。
+        if Button.R1 not in cmd.pressed:
+            if Button.DPAD_UP in cmd.just_pressed:
+                self.dialogue.request_jump(-1)
+            if Button.DPAD_DOWN in cmd.just_pressed:
+                self.dialogue.request_jump(1)
+        if Button.EAST not in cmd.pressed:
+            self._dialogue_b_latched = False
+        if "phone" in held and not self._dialogue_b_latched:
+            # 长按 B 发 Esc 并立刻退出对话层，不等下一帧识别。
+            self._dialogue_b_latched = True
+            self.dialogue.deactivate()
+        held = {a for a in held if a in DIALOGUE_ALLOWED_ACTIONS}
+        tapped = {a for a in tapped if a in DIALOGUE_ALLOWED_ACTIONS}
+        return tapped, held
+
     def _route_menu_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
     ) -> tuple[set[str], bool]:
@@ -1060,7 +1100,17 @@ class Daemon:
             tapped = set(act_frame.tapped_actions)
             held = set(act_frame.held_actions)
             self._apply_build_toggle(held, tapped)
-            tapped, menu_click = self._route_menu_input(cmd, tapped, held, now)
+            dialogue_on = DIALOGUE_AVAILABLE and self.engine.config.dialogue_layer
+            self.dialogue.set_enabled(dialogue_on)
+            if not dialogue_on or self._build_mode:
+                self.dialogue.deactivate()
+            if self.dialogue.active:
+                # 对话层：只放行 A / 滚轮 / 长按 B，↑/↓ 用于跳胶囊；旧菜单层不参与。
+                tapped, held = self._route_dialogue_input(cmd, tapped, held, now)
+                menu_click = False
+            else:
+                tapped, menu_click = self._route_menu_input(cmd, tapped, held, now)
+            dialogue_active = self.dialogue.active
             # 抑制 A 键附带的「确认点击」鼠标左键：游戏里左键=使用工具，
             # 拿着工具按 A 想跳跃/翻越，或在堆肥桶前按 A 配肥/收获肥料时，
             # 这个多余点击会被判成使用工具，把 F 交互挤掉。工具使用本身走
@@ -1069,7 +1119,7 @@ class Daemon:
             # 窗口内 RT 进入 held 就追溯性取消。截屏菜单导航激活时 bypass，不改其时序。
             tapped = self.click_suppressor.submit(
                 tapped, held, self.engine.config.suppress_click_while_tool, now,
-                bypass=self._menu_consuming,
+                bypass=self._menu_consuming or dialogue_active,
             )
             # 仅 DualSense 特殊优化：切到触控板鼠标模式时自动按住 Alt 显现游戏光标。
             menu = self._menu_consuming
@@ -1079,7 +1129,13 @@ class Daemon:
                 menu_click=menu_click,
                 hold_alt=not menu and self._auto_show_mouse_hold(device, tp_event.mode),
                 allow_any_window=self.engine.config.target_any_window,
+                dialogue_layer=dialogue_active,
             )
+            target = self.dialogue.take_cursor_target()
+            if target is not None and USER32 is not None:
+                USER32.SetCursorPos(int(target[0]), int(target[1]))
+            if self.dialogue.take_reset_cursor() and USER32 is not None:
+                USER32.SetCursorPos(USER32.GetSystemMetrics(0) // 2, USER32.GetSystemMetrics(1) // 2)
             self.sink.f_capture.enabled = self.engine.config.f_test_capture
             sent = self.sink.apply_actions(**frame_input, dt=dt, now=now)
 
@@ -1141,6 +1197,10 @@ class Daemon:
                 target=self._menu_monitor, args=(bg_stop,), name="petitpad-menu", daemon=True,
             )
             menu_thread.start()
+            dialogue_thread = threading.Thread(
+                target=self.dialogue.run, args=(bg_stop,), name="petitpad-dialogue", daemon=True,
+            )
+            dialogue_thread.start()
 
         with _high_res_timer():
             next_tick = time.monotonic()

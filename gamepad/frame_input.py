@@ -145,14 +145,16 @@ def plan_frame_input(
     menu_click: bool,
     hold_alt: bool,
     allow_any_window: bool,
+    dialogue_layer: bool = False,
 ) -> FrameInput:
-    swipe_target = swipes.get(touchpad.swipe, "") if touchpad.swipe and not menu_consuming else ""
+    swipe_target = swipes.get(touchpad.swipe, "") if touchpad.swipe and not (menu_consuming or dialogue_layer) else ""
     if swipe_target:
         tapped = tapped | {swipe_target}
 
     return FrameInput(
-        move_x=0 if menu_consuming else cmd.move_x,
-        move_y=0 if menu_consuming else cmd.move_y,
+        move_x=0 if (menu_consuming or dialogue_layer) else cmd.move_x,
+        move_y=0 if (menu_consuming or dialogue_layer) else cmd.move_y,
+        # 对话层必须保留右摇杆鼠标（用户自己移动光标点选）；只有旧菜单层屏蔽视角。
         look_x=0 if menu_consuming else cmd.look_x,
         look_y=0 if menu_consuming else cmd.look_y,
         held_actions=held,
