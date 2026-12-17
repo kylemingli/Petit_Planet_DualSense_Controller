@@ -4,8 +4,9 @@
 - 只在普通层触发（建造层 / 旧菜单层不触发）。
 - F 发出后等 500ms 再截图；识别条件 = 无普通层标志 + 白色聊天气泡，连续两帧一致才进入。
 - 普通层标志：Esc 键帽（模板匹配）或 左下角 Q C Enter 一排；任一可见即普通层。
-- 对话层内：普通层标志出现 → 退出；气泡与胶囊都连续两帧不存在 → 退出。
-- 胶囊坐标只用于 ↑/↓ 跳光标；没有胶囊时不移动光标。
+- 对话层内：普通层标志出现 → 退出；按 F 后重新截图发现气泡与胶囊都不存在 → 退出。
+- 进入时识别并缓存胶囊坐标；↑/↓ 只用缓存坐标移动光标，不截图；对话层内按 F 才刷新。
+- 没有胶囊时不移动光标。
 - 图片分析全部基于原始分辨率，不缩放；胶囊用固定填充色掩码 + 开运算 + 连通域过滤。
 """
 from __future__ import annotations
@@ -150,8 +151,8 @@ CAPSULE_TEXT_DENSITY_MIN = 0.03
 ENTRY_DELAY = 0.5
 ENTRY_TIMEOUT = 2.5
 CONFIRM_FRAMES = 2
-ACTIVE_SAMPLE_INTERVAL = 0.30
-EXIT_MISS_FRAMES = 2
+# 对话层内只有再次按 F（A 也会发 F）时才刷新截图与胶囊；不再定时采样。
+REFRESH_DELAY = 0.5
 JUMP_RADIUS_PX = 120
 
 
@@ -350,12 +351,11 @@ class DialogueLayer:
         self.active = False
         self._pending_at: float | None = None
         self._confirm = 0
-        self._misses = 0
+        self._refresh_at: float | None = None
         self._jump = 0
         self._capsules: list[tuple[int, int]] = []
         self._target: tuple[int, int] | None = None
         self._reset_cursor = False
-        self._last_sample = 0.0
         self._reported = ""
         self._last_reported_at = 0.0
 
@@ -380,13 +380,20 @@ class DialogueLayer:
             if self.active:
                 self._jump = 1 if direction >= 0 else -1
 
+    def request_refresh(self, now: float | None = None) -> None:
+        """对话层内按 F（含 A 的交互 F）时：稍后重新截图，刷新胶囊/判断退出。"""
+        with self._lock:
+            if not self.active:
+                return
+            self._refresh_at = (time.monotonic() if now is None else now) + REFRESH_DELAY
+
     def deactivate(self, reset_cursor: bool = True) -> None:
         with self._lock:
             was_active = self.active
             self.active = False
             self._pending_at = None
             self._confirm = 0
-            self._misses = 0
+            self._refresh_at = None
             self._jump = 0
             self._capsules = []
             if was_active and reset_cursor:
@@ -419,6 +426,8 @@ class DialogueLayer:
             pending = self._pending_at
             jump = self._jump
             active = self.active
+            refresh_at = self._refresh_at
+            capsules = list(self._capsules)
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
@@ -430,7 +439,7 @@ class DialogueLayer:
                         self.active = True
                         self._pending_at = None
                         self._confirm = 0
-                        self._misses = 0
+                        self._refresh_at = None
                         self._capsules = result.capsule_points
                         self._reported = "dialog_enter"
                 return
@@ -442,21 +451,19 @@ class DialogueLayer:
                     self._confirm = 0
             return
         if jump:
+            # ↑/↓ 直接用已缓存的胶囊坐标，不截图。
             with self._lock:
                 self._jump = 0
-            result = self._capture()
-            if result is not None and result.state == "dialog" and result.capsule_points:
-                target = self._pick_target(result.capsule_points, jump)
+            if active and capsules:
+                target = self._pick_target(capsules, jump)
                 if target is not None:
                     with self._lock:
-                        self._capsules = result.capsule_points
                         self._target = target
             return
-        if not active:
+        if not active or refresh_at is None or now < refresh_at:
             return
-        if now - self._last_sample < ACTIVE_SAMPLE_INTERVAL:
-            return
-        self._last_sample = now
+        with self._lock:
+            self._refresh_at = None
         result = self._capture()
         if result is None:
             return
@@ -464,20 +471,18 @@ class DialogueLayer:
             self._exit("dialog_exit_hud")
             return
         if result.bubble or result.capsule_points:
-            self._misses = 0
-            if result.state == "dialog" and result.capsule_points:
-                self._capsules = result.capsule_points
+            if result.state == "dialog":
+                with self._lock:
+                    self._capsules = result.capsule_points
             return
-        self._misses += 1
-        if self._misses >= EXIT_MISS_FRAMES:
-            self._exit("dialog_exit_gone")
+        self._exit("dialog_exit_gone")
 
     def _exit(self, reason: str) -> None:
         with self._lock:
             self.active = False
             self._pending_at = None
             self._confirm = 0
-            self._misses = 0
+            self._refresh_at = None
             self._jump = 0
             self._capsules = []
             self._target = None

@@ -825,6 +825,10 @@ class Daemon:
             return
         if self._build_mode or self._menu_consuming:
             return
+        if self.dialogue.active:
+            # 对话层内再按 F（A 也会发 F）：刷新胶囊/判断是否已退出，不做定时采样。
+            self.dialogue.request_refresh()
+            return
         self.dialogue.request_enter()
 
     def _route_dialogue_input(
