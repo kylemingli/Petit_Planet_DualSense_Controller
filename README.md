@@ -5,7 +5,7 @@
 
 > **本仓库（fork）**：基于上游 [chixialiangkong/Petit_Planet_DualSense_Controller](https://github.com/chixialiangkong/Petit_Planet_DualSense_Controller) 的 **V1.3.2** 独立维护分支，**不跟随上游 2.x 迭代**。本分支的改动见 [CHANGELOG.md](CHANGELOG.md) 顶部「1.32.1」条目。
 
-> **当前版本：v1.32.2-test.4（2026-12-17，对话层测试版）** — 基于上游 v1.3.2：建造层自动进出（`Y`→`K` 进 / 长按 `B`→`Esc` 出）、建造层 `LB` 按住右键、十字键四向 `1/2/3/4`、`B` 短按取消、遥望星空（键盘 `Y`）、星球建设改 `RB+Y`、工作台暗色主题；F 键测试截图；对话层（F 触发识别，无 `Esc` + 白气泡进入，`↑/↓` 跳胶囊）。详见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本：v1.32.2-test.5（2026-12-17，对话层测试版）** — 基于上游 v1.3.2：建造层自动进出（`Y`→`K` 进 / 长按 `B`→`Esc` 出）、建造层 `LB` 按住右键、十字键四向 `1/2/3/4`、`B` 短按取消、遥望星空（键盘 `Y`）、星球建设改 `RB+Y`、工作台暗色主题；F 键测试截图；对话层（F 触发识别，无 `Esc` + 白气泡进入，`↑/↓` 跳胶囊）。详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

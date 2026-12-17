@@ -6,7 +6,7 @@
 - 普通层标志：Esc 键帽（模板匹配）或 左下角 Q C Enter 一排；任一可见即普通层。
 - 对话层内：普通层标志出现 → 退出；气泡与胶囊都连续两帧不存在 → 退出。
 - 胶囊坐标只用于 ↑/↓ 跳光标；没有胶囊时不移动光标。
-- 图片分析全部基于原始分辨率，不缩放；胶囊按固定填充色分行，避免暗场景粘连。
+- 图片分析全部基于原始分辨率，不缩放；胶囊用固定填充色掩码 + 开运算 + 连通域过滤。
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import zlib
 from typing import NamedTuple
 
 try:
-    from PIL import Image, ImageChops, ImageGrab
+    from PIL import Image, ImageChops, ImageFilter, ImageGrab
     AVAILABLE = True
 except Exception:  # 精简构建 / 缺 Pillow
     Image = None
@@ -29,7 +29,7 @@ from .sink import foreground_game_client
 
 # 参考分辨率 1680x1050 下标定，运行时按归一化坐标换算。
 BUBBLE_BOX = (0.28, 0.70, 0.72, 0.95)
-CAPSULE_BOX = (0.668, 0.374, 1.0, 0.74)
+CAPSULE_BOX = (0.668, 0.20, 1.0, 0.74)
 
 # 普通层固定标志全部用「文字/键帽模板匹配」：
 # Esc 键帽、左下 Q C Enter、右上「背包」。模板来自 1680x1050 参考截图。
@@ -141,7 +141,6 @@ BUBBLE_MIN = 0.35
 # 胶囊填充色固定（实测 RGB 53,46,42），按颜色容差找；暗场景背景色差更大，不能用亮度。
 CAPSULE_FILL = (53, 46, 42)
 CAPSULE_FILL_TOLERANCE = 10
-CAPSULE_MIN_RUN = 30
 CAPSULE_MIN_HEIGHT_PX = 40
 CAPSULE_MAX_HEIGHT_PX = 95
 CAPSULE_MIN_WIDTH_PX = 100
@@ -242,67 +241,88 @@ def _bubble_present(rgb, w: int, h: int) -> bool:
 def _capsule_centers(rgb, gray, w: int, h: int) -> list[tuple[int, int]]:
     """返回图像坐标系下按 y 排序的胶囊中心。
 
-    按行找「足够长的胶囊填充色连续段」再分行，不用连通域：
-    暗场景里背景和胶囊颜色接近，连通域会粘成一大块；按行最大连续长度就能分开。
+    填充色掩码 → 形态学开运算（断开胶囊之间的暗影细连接）→ 连通域 →
+    高度/宽度/白字密度过滤。0059 六颗与 0025-0027 棕色背景三颗均验证可用。
     """
     rx0, ry0, rx1, ry1 = CAPSULE_BOX
     x0, x1 = int(w * rx0), int(w * rx1)
     y0, y1 = int(h * ry0), int(h * ry1)
-    if x1 - x0 < 20 or y1 - y0 < 20:
+    rw, rh = x1 - x0, y1 - y0
+    if rw < 20 or rh < 20:
         return []
     sx = w / 1680.0
     sy = h / 1050.0
     fr, fg, fb = CAPSULE_FILL
     tol = CAPSULE_FILL_TOLERANCE
-    min_run = max(10, int(CAPSULE_MIN_RUN * sx))
-    px = rgb.load()
-    rows: list[tuple[int, int, int]] = []
-    for y in range(y0, y1):
-        best = 0
-        best_l = best_r = 0
-        run = 0
-        start = 0
-        for x in range(x0, x1):
-            r, g, b = px[x, y]
-            if abs(r - fr) <= tol and abs(g - fg) <= tol and abs(b - fb) <= tol:
-                if run == 0:
-                    start = x
-                run += 1
-                if run > best:
-                    best = run
-                    best_l = start
-                    best_r = x
-            else:
-                run = 0
-        if best >= min_run:
-            rows.append((y, best_l, best_r))
-    segments: list[list[tuple[int, int, int]]] = []
-    for item in rows:
-        if segments and item[0] - segments[-1][-1][0] <= 2:
-            segments[-1].append(item)
-        else:
-            segments.append([item])
+
+    def near(ch, target):
+        return ch.point(lambda v: 255 if abs(v - target) <= tol else 0)
+
+    r, g, b = rgb.split()
+    mask = ImageChops.multiply(
+        ImageChops.multiply(near(r, fr), near(g, fg)), near(b, fb),
+    )
+    roi = mask.crop((x0, y0, x1, y1))
+    k = max(3, int(round(9 * sx)) | 1)
+    opened = roi.filter(ImageFilter.MinFilter(k)).filter(ImageFilter.MaxFilter(k))
+    ds = 2
+    sw, sh = max(1, rw // ds), max(1, rh // ds)
+    small = opened.resize((sw, sh), Image.BOX)
+    on = [v >= 100 for v in small.getdata()]
+    seen = [False] * (sw * sh)
     min_h = CAPSULE_MIN_HEIGHT_PX * sy
     max_h = CAPSULE_MAX_HEIGHT_PX * sy
     min_w = CAPSULE_MIN_WIDTH_PX * sx
+    min_white = CAPSULE_TEXT_MIN_PX * sx * sy
     white = gray.point(lambda v: 255 if v >= 180 else 0)
     centers: list[tuple[int, int]] = []
-    for seg in segments:
-        top, bottom = seg[0][0], seg[-1][0]
-        bh = bottom - top + 1
-        if not (min_h <= bh <= max_h):
+    for start in range(sw * sh):
+        if not on[start] or seen[start]:
             continue
-        left = min(s[1] for s in seg)
-        right = max(s[2] for s in seg)
-        bw = right - left + 1
-        if bw < min_w:
+        stack = [start]
+        seen[start] = True
+        min_x = max_x = start % sw
+        min_y = max_y = start // sw
+        count = 0
+        while stack:
+            idx = stack.pop()
+            count += 1
+            cx, cy = idx % sw, idx // sw
+            if cx < min_x:
+                min_x = cx
+            if cx > max_x:
+                max_x = cx
+            if cy < min_y:
+                min_y = cy
+            if cy > max_y:
+                max_y = cy
+            if cx + 1 < sw and on[idx + 1] and not seen[idx + 1]:
+                seen[idx + 1] = True
+                stack.append(idx + 1)
+            if cx > 0 and on[idx - 1] and not seen[idx - 1]:
+                seen[idx - 1] = True
+                stack.append(idx - 1)
+            if cy + 1 < sh and on[idx + sw] and not seen[idx + sw]:
+                seen[idx + sw] = True
+                stack.append(idx + sw)
+            if cy > 0 and on[idx - sw] and not seen[idx - sw]:
+                seen[idx - sw] = True
+                stack.append(idx - sw)
+        if count < 100:
             continue
-        white_count = white.crop((left, top, right + 1, bottom + 1)).histogram()[255]
-        if white_count < CAPSULE_TEXT_MIN_PX * sx * sy:
+        left, right = min_x * ds, max_x * ds
+        top, bottom = min_y * ds, max_y * ds
+        bw, bh = right - left + 1, bottom - top + 1
+        if not (min_h <= bh <= max_h) or bw < min_w:
+            continue
+        white_count = white.crop(
+            (x0 + left, y0 + top, x0 + right + 1, y0 + bottom + 1)
+        ).histogram()[255]
+        if white_count < min_white:
             continue
         if white_count / (bw * bh) < CAPSULE_TEXT_DENSITY_MIN:
             continue
-        centers.append(((left + right) // 2, (top + bottom) // 2))
+        centers.append((x0 + (left + right) // 2, y0 + (top + bottom) // 2))
     centers.sort(key=lambda p: p[1])
     return centers
 
