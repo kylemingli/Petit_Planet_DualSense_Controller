@@ -832,7 +832,7 @@ class Daemon:
             return
         if self.dialogue.active:
             # 对话层内再按 F（A 也会发 F）：刷新胶囊/判断是否已退出，不做定时采样。
-            self.dialogue.request_refresh()
+            self.dialogue.request_refresh(capsules=True)
             return
         self.dialogue.request_enter()
 
