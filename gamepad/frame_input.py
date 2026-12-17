@@ -152,8 +152,9 @@ def plan_frame_input(
         tapped = tapped | {swipe_target}
 
     return FrameInput(
-        move_x=0 if (menu_consuming or dialogue_layer) else cmd.move_x,
-        move_y=0 if (menu_consuming or dialogue_layer) else cmd.move_y,
+        # 对话层不屏蔽左摇杆：层判断/退出不够及时时，玩家仍能移动人物。
+        move_x=0 if menu_consuming else cmd.move_x,
+        move_y=0 if menu_consuming else cmd.move_y,
         # 对话层必须保留右摇杆鼠标（用户自己移动光标点选）；只有旧菜单层屏蔽视角。
         look_x=0 if menu_consuming else cmd.look_x,
         look_y=0 if menu_consuming else cmd.look_y,
