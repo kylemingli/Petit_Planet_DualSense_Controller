@@ -29,13 +29,17 @@ from .sink import foreground_game_client
 ESC_BOX = (24 / 1680, 4 / 1050, 82 / 1680, 38 / 1050)
 BUBBLE_BOX = (0.28, 0.70, 0.72, 0.95)
 CAPSULE_BOX = (0.668, 0.374, 1.0, 0.74)
+# 普通层固定标志：左下角 Q C Enter 一排（对话层会隐藏）。
+BOTTOM_LEFT_BOX = (0.0, 0.90, 0.16, 1.0)
+BOTTOM_LEFT_WHITE_MIN = 0.05
 
 ESC_DARK_MIN = 0.15
 ESC_WHITE_MIN = 0.08
 BUBBLE_MIN = 0.35
-TRANSITION_DARK_MIN = 0.20
-CAPSULE_LUMA = 75
-CAPSULE_SAT = 30
+# 胶囊填充色固定（实测 RGB 53,46,42），按颜色容差找；暗场景背景色差更大，不能用亮度。
+CAPSULE_FILL = (53, 46, 42)
+CAPSULE_FILL_TOLERANCE = 10
+CAPSULE_MIN_RUN = 30
 CAPSULE_MIN_HEIGHT_PX = 40
 CAPSULE_MAX_HEIGHT_PX = 95
 CAPSULE_MIN_WIDTH_PX = 100
@@ -52,20 +56,9 @@ JUMP_RADIUS_PX = 120
 
 class Detection(NamedTuple):
     state: str
-    esc: bool
+    hud: bool
     bubble: bool
     capsule_points: list[tuple[int, int]]
-
-
-def _frame_dark_ratio(gray, w: int, h: int) -> float:
-    total = dark = 0
-    step = 8
-    for y in range(0, h, step):
-        for x in range(0, w, step):
-            total += 1
-            if gray.getpixel((x, y)) < 40:
-                dark += 1
-    return dark / total if total else 0.0
 
 
 def _esc_present(gray, w: int, h: int) -> bool:
@@ -88,6 +81,20 @@ def _esc_present(gray, w: int, h: int) -> bool:
     return dark / total >= ESC_DARK_MIN and white / total >= ESC_WHITE_MIN
 
 
+def _bl_hud_present(gray, w: int, h: int) -> bool:
+    """左下角 Q C Enter 一排是普通层固定标志；对话层会隐藏。"""
+    x0, y0, x1, y1 = BOTTOM_LEFT_BOX
+    bx0, bx1 = int(w * x0), int(w * x1)
+    by0, by1 = int(h * y0), int(h * y1)
+    total = white = 0
+    for y in range(by0, by1, 2):
+        for x in range(bx0, bx1, 2):
+            total += 1
+            if gray.getpixel((x, y)) >= 200:
+                white += 1
+    return total > 0 and white / total >= BOTTOM_LEFT_WHITE_MIN
+
+
 def _bubble_present(rgb, w: int, h: int) -> bool:
     x0, y0, x1, y1 = BUBBLE_BOX
     bx0, bx1 = int(w * x0), int(w * x1)
@@ -103,89 +110,69 @@ def _bubble_present(rgb, w: int, h: int) -> bool:
 
 
 def _capsule_centers(rgb, gray, w: int, h: int) -> list[tuple[int, int]]:
-    """返回图像坐标系下按 y 排序的胶囊中心；半分辨率做连通域，约几十毫秒。"""
+    """返回图像坐标系下按 y 排序的胶囊中心。
+
+    按行找「足够长的胶囊填充色连续段」再分行，不用连通域：
+    暗场景里背景和胶囊颜色接近，连通域会粘成一大块；按行最大连续长度就能分开。
+    """
     rx0, ry0, rx1, ry1 = CAPSULE_BOX
     x0, x1 = int(w * rx0), int(w * rx1)
     y0, y1 = int(h * ry0), int(h * ry1)
-    rw, rh = x1 - x0, y1 - y0
-    if rw < 20 or rh < 20:
+    if x1 - x0 < 20 or y1 - y0 < 20:
         return []
-    roi = rgb.crop((x0, y0, x1, y1))
-    luma = roi.convert("L")
-    r, g, b = roi.split()
-    maxc = ImageChops.lighter(ImageChops.lighter(r, g), b)
-    minc = ImageChops.darker(ImageChops.darker(r, g), b)
-    sat = ImageChops.subtract(maxc, minc)
-    mask = ImageChops.multiply(
-        luma.point(lambda v: 255 if v < CAPSULE_LUMA else 0),
-        sat.point(lambda v: 255 if v <= CAPSULE_SAT else 0),
-    )
-    ds = 2
-    sw, sh = max(1, rw // ds), max(1, rh // ds)
-    small = mask.resize((sw, sh), Image.BOX)
-    data = list(small.getdata())
-    on = [v >= 128 for v in data]
-    seen = [False] * (sw * sh)
     sx = w / 1680.0
     sy = h / 1050.0
+    fr, fg, fb = CAPSULE_FILL
+    tol = CAPSULE_FILL_TOLERANCE
+    min_run = max(10, int(CAPSULE_MIN_RUN * sx))
+    px = rgb.load()
+    rows: list[tuple[int, int, int]] = []
+    for y in range(y0, y1):
+        best = 0
+        best_l = best_r = 0
+        run = 0
+        start = 0
+        for x in range(x0, x1):
+            r, g, b = px[x, y]
+            if abs(r - fr) <= tol and abs(g - fg) <= tol and abs(b - fb) <= tol:
+                if run == 0:
+                    start = x
+                run += 1
+                if run > best:
+                    best = run
+                    best_l = start
+                    best_r = x
+            else:
+                run = 0
+        if best >= min_run:
+            rows.append((y, best_l, best_r))
+    segments: list[list[tuple[int, int, int]]] = []
+    for item in rows:
+        if segments and item[0] - segments[-1][-1][0] <= 2:
+            segments[-1].append(item)
+        else:
+            segments.append([item])
     min_h = CAPSULE_MIN_HEIGHT_PX * sy
     max_h = CAPSULE_MAX_HEIGHT_PX * sy
     min_w = CAPSULE_MIN_WIDTH_PX * sx
     white = gray.point(lambda v: 255 if v >= 180 else 0)
     centers: list[tuple[int, int]] = []
-    for start in range(sw * sh):
-        if not on[start] or seen[start]:
+    for seg in segments:
+        top, bottom = seg[0][0], seg[-1][0]
+        bh = bottom - top + 1
+        if not (min_h <= bh <= max_h):
             continue
-        stack = [start]
-        seen[start] = True
-        min_x = max_x = start % sw
-        min_y = max_y = start // sw
-        count = 0
-        while stack:
-            idx = stack.pop()
-            count += 1
-            cx, cy = idx % sw, idx // sw
-            if cx < min_x:
-                min_x = cx
-            if cx > max_x:
-                max_x = cx
-            if cy < min_y:
-                min_y = cy
-            if cy > max_y:
-                max_y = cy
-            if cx + 1 < sw:
-                ni = idx + 1
-                if on[ni] and not seen[ni]:
-                    seen[ni] = True
-                    stack.append(ni)
-            if cx > 0:
-                ni = idx - 1
-                if on[ni] and not seen[ni]:
-                    seen[ni] = True
-                    stack.append(ni)
-            if cy + 1 < sh:
-                ni = idx + sw
-                if on[ni] and not seen[ni]:
-                    seen[ni] = True
-                    stack.append(ni)
-            if cy > 0:
-                ni = idx - sw
-                if on[ni] and not seen[ni]:
-                    seen[ni] = True
-                    stack.append(ni)
-        if count < 100:
+        left = min(s[1] for s in seg)
+        right = max(s[2] for s in seg)
+        bw = right - left + 1
+        if bw < min_w:
             continue
-        left, right = min_x * ds, max_x * ds
-        top, bottom = min_y * ds, max_y * ds
-        bw, bh = right - left + 1, bottom - top + 1
-        if not (min_h <= bh <= max_h) or bw < min_w:
-            continue
-        white_count = white.crop((x0 + left, y0 + top, x0 + right + 1, y0 + bottom + 1)).histogram()[255]
+        white_count = white.crop((left, top, right + 1, bottom + 1)).histogram()[255]
         if white_count < CAPSULE_TEXT_MIN_PX * sx * sy:
             continue
         if white_count / (bw * bh) < CAPSULE_TEXT_DENSITY_MIN:
             continue
-        centers.append((x0 + (left + right) // 2, y0 + (top + bottom) // 2))
+        centers.append(((left + right) // 2, (top + bottom) // 2))
     centers.sort(key=lambda p: p[1])
     return centers
 
@@ -193,18 +180,15 @@ def _capsule_centers(rgb, gray, w: int, h: int) -> list[tuple[int, int]]:
 def analyze(rgb) -> Detection:
     w, h = rgb.size
     gray = rgb.convert("L")
-    esc = _esc_present(gray, w, h)
+    hud = _esc_present(gray, w, h) or _bl_hud_present(gray, w, h)
     bubble = _bubble_present(rgb, w, h)
-    transition = _frame_dark_ratio(gray, w, h) >= TRANSITION_DARK_MIN
-    if transition:
-        return Detection("transition", esc, bubble, [])
-    if esc:
-        return Detection("normal", esc, bubble, [])
+    if hud:
+        return Detection("normal", True, bubble, [])
     # 没有气泡也可能存在胶囊（用户确认），退出判定需要胶囊信息。
     capsules = _capsule_centers(rgb, gray, w, h)
     if bubble:
-        return Detection("dialog", esc, bubble, capsules)
-    return Detection("normal", esc, bubble, capsules)
+        return Detection("dialog", False, bubble, capsules)
+    return Detection("normal", False, bubble, capsules)
 
 
 class DialogueLayer:
@@ -326,8 +310,8 @@ class DialogueLayer:
         result = self._capture()
         if result is None:
             return
-        if result.esc:
-            self._exit("dialog_exit_esc")
+        if result.hud:
+            self._exit("dialog_exit_hud")
             return
         if result.bubble or result.capsule_points:
             self._misses = 0
@@ -375,7 +359,7 @@ class DialogueLayer:
             left, top, _right, _bottom = bounds
             return Detection(
                 got.state,
-                got.esc,
+                got.hud,
                 got.bubble,
                 [(left + x, top + y) for x, y in got.capsule_points],
             )
