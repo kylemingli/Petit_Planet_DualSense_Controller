@@ -50,9 +50,10 @@ DISCONNECT_GRACE_FRAMES = 3  # 连续 3 帧读不到才松手，容忍蓝牙/USB
 MAX_DT_FRAMES = 2.0
 BAG_DIRECTION_MAX_WAIT = 0.55
 BAG_DIRECTIONS = frozenset({Button.DPAD_UP, Button.DPAD_DOWN, Button.DPAD_LEFT, Button.DPAD_RIGHT})
-# 对话层放行的动作：A 的三路输出（F / 左键 / Space）、长按 B 的 Esc、滚轮透传。
+# 对话层放行的动作：A 的三路输出（F / 左键 / Space）、RT 的鼠标左键按住、
+# 长按 B 的 Esc、滚轮透传。
 DIALOGUE_ALLOWED_ACTIONS = frozenset({
-    "interact", "confirm_click", "vault", "phone", "wheel_up", "wheel_down",
+    "interact", "confirm_click", "vault", "use_tool", "phone", "wheel_up", "wheel_down",
 })
 
 
