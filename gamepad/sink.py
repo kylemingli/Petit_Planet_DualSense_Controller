@@ -13,6 +13,7 @@ from ctypes import wintypes
 
 from .bindings import ACTIONS_BY_ID
 from .engine import Command
+from .f_capture import FKeyCapture
 from .model import Button
 
 INPUT_MOUSE = 0
@@ -546,6 +547,8 @@ class InputSink:
 
     def __init__(self) -> None:
         self._keys: set[int] = set()
+        # 测试：实际发出键盘 F 时的整屏截图（默认关闭，见 EngineConfig.f_test_capture）。
+        self.f_capture = FKeyCapture()
         self._left = False
         self._right = False
         self._middle = False
@@ -639,6 +642,12 @@ class InputSink:
         调用方据此决定是否提交内部状态：失败时不得把「按下/释放」记为已完成，
         否则下一帧不会重试（按下丢失）或内部已清空但游戏仍认为键按着（松手卡键）。
         """
+        ok = self._key_raw(vk, down)
+        if ok and down and vk == VK["F"]:
+            self.f_capture.request()
+        return ok
+
+    def _key_raw(self, vk: int, down: bool) -> bool:
         scan = int(USER32.MapVirtualKeyW(vk, 0)) if USER32 else 0
         flags = KEYEVENTF_SCANCODE | (0 if down else KEYEVENTF_KEYUP)
         # 方向键带扩展键标志，且 wVk 必须给虚拟键码（不能为 0），

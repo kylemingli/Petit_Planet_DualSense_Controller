@@ -1080,6 +1080,7 @@ class Daemon:
                 hold_alt=not menu and self._auto_show_mouse_hold(device, tp_event.mode),
                 allow_any_window=self.engine.config.target_any_window,
             )
+            self.sink.f_capture.enabled = self.engine.config.f_test_capture
             sent = self.sink.apply_actions(**frame_input, dt=dt, now=now)
 
             # 触觉反馈已整体停用：主循环不再调用 _fire_haptics，运行时不会产生任何

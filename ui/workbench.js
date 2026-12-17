@@ -440,7 +440,7 @@ let config = {
   trigger_threshold: 0.35, trigger_release: 0.20, trigger_min_hold: 0.08, look_sensitivity: 1.0,
   touchpad_sensitivity: 1.0,
   invert_y: false, nintendo_confirm_east: false, target_any_window: false, auto_alt_mouse_mode: true,
-  suppress_click_while_tool: true, menu_navigation: false
+  suppress_click_while_tool: true, menu_navigation: false, f_test_capture: false
 };
 // 截屏识别模块是否随包提供：由后端 menu_nav_available 下发，空壳构建为 false。
 let menuNavAvailable = true;
@@ -998,6 +998,8 @@ function syncConfigUI(cfg){
   const menuNavHint = document.getElementById("cfgMenuNavHint");
   if(menuNavHint) menuNavHint.style.display = menuNavAvailable ? "none" : "block";
   document.getElementById("cfgAnyWin").checked = !!config.target_any_window;
+  const fTest = document.getElementById("cfgFTestCapture");
+  if(fTest) fTest.checked = !!config.f_test_capture;
   const dzLPct = Math.max(14, Math.round(config.deadzone_left * 68)) + "%";
   const dzRPct = Math.max(14, Math.round(config.deadzone_right * 68)) + "%";
   document.getElementById("dzCircleL").style.width = dzLPct;
@@ -1562,6 +1564,8 @@ function bindConfigInputs(){
   document.getElementById("cfgSuppressClick").onchange = e => push({suppress_click_while_tool: e.target.checked});
   document.getElementById("cfgMenuNavigation").onchange = e => push({menu_navigation: e.target.checked});
   document.getElementById("cfgAnyWin").onchange = e => push({target_any_window: e.target.checked});
+  const fTest = document.getElementById("cfgFTestCapture");
+  if(fTest) fTest.onchange = e => push({f_test_capture: e.target.checked});
 }
 bindConfigInputs();
 

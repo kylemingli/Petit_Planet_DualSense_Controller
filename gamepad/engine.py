@@ -90,6 +90,9 @@ class EngineConfig:
     # 关掉此开关可恢复旧行为（手持工具时按 A 也会抛竿/使用工具）。
     suppress_click_while_tool: bool = True
     menu_navigation: bool = False
+    # 测试功能：实际发出键盘 F 时静默截取整屏（原始分辨率，最多 100 张），
+    # 保存到 图片\PetitPad截图\f按键(A)。默认关闭。
+    f_test_capture: bool = False
 
     def update(self, patch: dict) -> dict:
         # 所有数值项都走 _num：坏 config.json 或异常请求体里的非数字值只会保留
@@ -136,6 +139,8 @@ class EngineConfig:
             self.suppress_click_while_tool = bool(patch["suppress_click_while_tool"])
         if "menu_navigation" in patch:
             self.menu_navigation = patch["menu_navigation"] is True
+        if "f_test_capture" in patch:
+            self.f_test_capture = patch["f_test_capture"] is True
         return self.as_dict()
 
     def as_dict(self) -> dict:
@@ -154,6 +159,7 @@ class EngineConfig:
             "auto_alt_mouse_mode": self.auto_alt_mouse_mode,
             "suppress_click_while_tool": self.suppress_click_while_tool,
             "menu_navigation": self.menu_navigation,
+            "f_test_capture": self.f_test_capture,
         }
 
 
