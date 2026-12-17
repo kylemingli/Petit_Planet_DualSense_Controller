@@ -2,16 +2,18 @@
 
 规则（经用户确认）：
 - 只在普通层触发（建造层 / 旧菜单层不触发）。
-- F 发出后等 500ms 再截图；识别条件 = 无 Esc + 白色聊天气泡，连续两帧一致才进入。
-- 对话层内：Esc 可见 → 退出；气泡与胶囊都连续两帧不存在 → 退出。
+- F 发出后等 500ms 再截图；识别条件 = 无普通层标志 + 白色聊天气泡，连续两帧一致才进入。
+- 普通层标志：Esc 键帽（模板匹配）或 左下角 Q C Enter 一排；任一可见即普通层。
+- 对话层内：普通层标志出现 → 退出；气泡与胶囊都连续两帧不存在 → 退出。
 - 胶囊坐标只用于 ↑/↓ 跳光标；没有胶囊时不移动光标。
-- 图片分析全部基于原始分辨率，不缩放；胶囊判定用「暗 + 低饱和 + 有白字」,
-  因为纯灰阶会把同样暗的棕色木墙并进胶囊。
+- 图片分析全部基于原始分辨率，不缩放；胶囊按固定填充色分行，避免暗场景粘连。
 """
 from __future__ import annotations
 
+import base64
 import threading
 import time
+import zlib
 from typing import NamedTuple
 
 try:
@@ -26,15 +28,36 @@ except Exception:  # 精简构建 / 缺 Pillow
 from .sink import foreground_game_client
 
 # 参考分辨率 1680x1050 下标定，运行时按归一化坐标换算。
-ESC_BOX = (24 / 1680, 4 / 1050, 82 / 1680, 38 / 1050)
+ESC_BOX = (24 / 1680, 4 / 1050, 84 / 1680, 38 / 1050)
 BUBBLE_BOX = (0.28, 0.70, 0.72, 0.95)
 CAPSULE_BOX = (0.668, 0.374, 1.0, 0.74)
 # 普通层固定标志：左下角 Q C Enter 一排（对话层会隐藏）。
 BOTTOM_LEFT_BOX = (0.0, 0.90, 0.16, 1.0)
 BOTTOM_LEFT_WHITE_MIN = 0.05
 
-ESC_DARK_MIN = 0.15
-ESC_WHITE_MIN = 0.08
+# Esc 键帽模板（60x34 灰阶，来自 1680x1050 参考截图），模板匹配才不会被
+# 「暗背景+亮窗」这类画面骗过（纯亮度阈值在暗场景会误判有 Esc）。
+ESC_NCC_MIN = 0.5
+_ESC_TEMPLATE_B64 = (
+    "eNqVlflPG0cUgP+7hZgrB4Q04jIhaTgMtoyBOo7BMbGoSEhStW7jtgltKKH42Jm9D+9iU+xyBIoRQk2llFJgKypVKEhNf+"
+    "2b8W5EVBrBZ8mWn+eb9/xmdkbiOYwRm0kmk+lUKp1Kp9kMyyLMCYAoybIoCjyAkWhmdVXkMcYcx2GEEJbIF4QzqVQSvAzAstQlgigr"
+    "qiKBLEAGeS6b1WUBNA6XJZgU5oHENuCBiRBMjXlIrKiqLJFsSJozDHBhFo7WipDICxzYxEeIpdCa4QWpBVGWNUURefhRys4"
+    "ZuipBLh5khFkE9QA8jx4M9QDdZeCzp9fj6e7x9FI88JPH6/MG77GQGCYledmyKyQaq1ynoar+kcBRWESaInCZSI3r1AwlSZ8"
+    "xKRpBy+5dOL3qqr0DCTFtFqHRdRYapsoi6SqOOdFOn7eP4vW1vEcOcKRauo78DScYzM3bKN3vcZsw2QQIGboi19uxc4Ely0b/k"
+    "Pkvlfa4ao6Ui3BuTpebbJXpX7JKdAF4dJP5f7k2SbYtYn/M5wzbrSDugq+F0HrxJLfCdmczNO+L1dXV1nKIoa73HFBVwTD+BJ"
+    "JF9kmIYa5GJ5GMn92/zpQH1sQTwJdfLeeXVtqOuYtPKYOMl4e/vWstDzEtiVXag6zHdqt9fspirpQ77pZZGWTGX1nqp588znQy4"
+    "xuWlcdCYbrRcft8lGIxv33tmLu/vl4qlQqDzNjPVtLf3thR35yyrOf9ze2BMcZ26/48oswvb/114/j/HQ4CoV6mK727M48fB5gu"
+    "3VoL282y3T8OD18DxvLGwTuu12lqX0LbtPaVYI9prQTfcWsPbNdc3OoohyqpO0AeY4+n011X23131rKeXOOt375oYZjGkLO+1f"
+    "uvD0nNWd0sXrL3SyXsq5d5ylwwmrgzEIjvWlM1id+t0kw8/jzV5mzKo0PqapqebXdit1acPbkenni5ubT0i7X1yNWP92msGLSH"
+    "uf9+8+YfQFM0bfityznw4ftc4aeNF1ocFiHw1FjbXDO+/cge5i+W0RRVQ86j39TubqW0uVtdHQPhkVDPeRK/3BeK3PZctkfV+C"
+    "OEkREFjmA1Vn2WZ//6+ATh4UNZkiQl7T+D3MUuUObnJYnKsUunNC/cmlFsDHrCirLORVtqr3xwhQDv9efr6lrdbnfDxYarx6hp"
+    "7p9kJbhadF1V8zPQUmKrqpbPcRlELhcWTQ/4PZ69o6OD8DA2VVV3MPHt4UgE2+4E5hBZEhlKKOYEFk4iuJS+6S+7v4ajnAk7wM"
+    "aQRkdGo9ExTVVVw5zy0TOWw4IkS9kfClkENpua9Jfd7fBdznybNWt+Fol892w09sBQFDNyc5DNkBsMbgcRLtt8MS/CZZz++mT38"
+    "2iksLfz/ejHs4ZiGjNeqDCdScPhA7etKBgLBYPPnOhCnaHh6Z3tV3uJSEyBqBn/F/m8O98="
+)
+_ESC_TEMPLATE = None
+_ESC_TEMPLATE_FAILED = False
+
 BUBBLE_MIN = 0.35
 # 胶囊填充色固定（实测 RGB 53,46,42），按颜色容差找；暗场景背景色差更大，不能用亮度。
 CAPSULE_FILL = (53, 46, 42)
@@ -61,24 +84,45 @@ class Detection(NamedTuple):
     capsule_points: list[tuple[int, int]]
 
 
+def _esc_template():
+    global _ESC_TEMPLATE, _ESC_TEMPLATE_FAILED
+    if _ESC_TEMPLATE is None and not _ESC_TEMPLATE_FAILED and Image is not None:
+        try:
+            raw = zlib.decompress(base64.b64decode(_ESC_TEMPLATE_B64))
+            _ESC_TEMPLATE = Image.frombytes("L", (60, 34), raw)
+        except Exception:
+            _ESC_TEMPLATE_FAILED = True
+    return _ESC_TEMPLATE
+
+
 def _esc_present(gray, w: int, h: int) -> bool:
+    template = _esc_template()
+    if template is None:
+        return False
     x0, y0, x1, y1 = ESC_BOX
-    bx0, bx1 = int(w * x0), int(w * x1)
-    by0, by1 = int(h * y0), int(h * y1)
-    if bx1 <= bx0 or by1 <= by0:
+    box = (int(w * x0), int(h * y0), int(w * x1), int(h * y1))
+    if box[2] <= box[0] or box[3] <= box[1]:
         return False
-    dark = white = total = 0
-    for y in range(by0, by1):
-        for x in range(bx0, bx1):
-            v = gray.getpixel((x, y))
-            total += 1
-            if v < 100:
-                dark += 1
-            elif v > 170:
-                white += 1
-    if not total:
+    patch = gray.crop(box).resize(template.size)
+    tpix = list(template.getdata())
+    ppix = list(patch.getdata())
+    n = len(tpix)
+    if not n:
         return False
-    return dark / total >= ESC_DARK_MIN and white / total >= ESC_WHITE_MIN
+    tm = sum(tpix) / n
+    pm = sum(ppix) / n
+    cov = 0.0
+    tvar = 0.0
+    pvar = 0.0
+    for a, b in zip(tpix, ppix):
+        da = a - tm
+        db = b - pm
+        cov += da * db
+        tvar += da * da
+        pvar += db * db
+    if tvar <= 0 or pvar <= 0:
+        return False
+    return cov / (tvar * pvar) ** 0.5 >= ESC_NCC_MIN
 
 
 def _bl_hud_present(gray, w: int, h: int) -> bool:
