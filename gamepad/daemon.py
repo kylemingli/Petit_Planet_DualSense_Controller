@@ -310,6 +310,10 @@ class Daemon:
         # 对话层（测试）：F 触发识别；只在普通层生效，与建造层/旧菜单层互斥。
         self.dialogue = DialogueLayer()
         self._dialogue_b_latched = False
+        # 对话层内推左摇杆：静止→推动 的边沿触发一次识别（冷却 1s），用于发现
+        # 剧情自己结束的对话并退回普通层，避免层残留让 F 无法正常交互。
+        self._dialogue_stick_moving = False
+        self._dialogue_move_refresh_at = 0.0
         self._menu_consuming = False
         self._menu_armed = False
         self._bag_direction: tuple[float, frozenset[Button]] | None = None
@@ -835,6 +839,11 @@ class Daemon:
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
     ) -> tuple[set[str], set[str]]:
         """对话层：只放行 A（F/左键/Space）、滚轮透传与长按 B 的 Esc；↑/↓ 跳胶囊。"""
+        moving = abs(cmd.move_x) > 0.05 or abs(cmd.move_y) > 0.05
+        if moving and not self._dialogue_stick_moving and now - self._dialogue_move_refresh_at >= 1.0:
+            self._dialogue_move_refresh_at = now
+            self.dialogue.request_refresh()
+        self._dialogue_stick_moving = moving
         # RB+↑/↓ 是滚轮透传，不能同时当成跳胶囊。
         if Button.R1 not in cmd.pressed:
             if Button.DPAD_UP in cmd.just_pressed:
@@ -1113,6 +1122,7 @@ class Daemon:
                 tapped, held = self._route_dialogue_input(cmd, tapped, held, now)
                 menu_click = False
             else:
+                self._dialogue_stick_moving = False
                 tapped, menu_click = self._route_menu_input(cmd, tapped, held, now)
             dialogue_active = self.dialogue.active
             # 抑制 A 键附带的「确认点击」鼠标左键：游戏里左键=使用工具，
