@@ -9,6 +9,7 @@ import threading
 import time
 
 from .bindings import ACTION_CATALOG, BindingStore, ChordResolver
+from .build_exit_check import BuildExitCheck
 from .devices import GamepadManager, list_hid_pads
 from .dialogue_layer import AVAILABLE as DIALOGUE_AVAILABLE, DialogueLayer
 from .engine import Command, ConfigStore, Engine, EngineConfig
@@ -311,6 +312,8 @@ class Daemon:
         # 对话层（测试）：F 触发识别；只在普通层生效，与建造层/旧菜单层互斥。
         self.dialogue = DialogueLayer()
         self._dialogue_b_latched = False
+        # 建造层短按 Esc 是否已退回普通层：延迟 1.5s 截图检查普通层 HUD 标志。
+        self.build_check = BuildExitCheck()
         # 对话层内推左摇杆：静止→推动 的边沿触发一次识别（冷却 1s），用于发现
         # 剧情自己结束的对话并退回普通层，避免层残留让 F 无法正常交互。
         self._dialogue_stick_moving = False
@@ -808,11 +811,18 @@ class Daemon:
         if "planet_build" in tapped:
             if not self._build_mode:
                 self._build_mode = True
+                self.build_check.cancel()
                 self.hub.publish(build_mode=True)
         elif (tapped | held) & {"phone", "close_ui"}:
             if self._build_mode:
                 self._build_mode = False
+                self.build_check.cancel()
                 self.hub.publish(build_mode=False)
+
+        # 建造层内短按 Esc（B 短按 → build_cancel）：游戏可能直接退回普通层，
+        # 延迟 1.5s 截图看普通层 HUD 是否出现；检查在途时重复按忽略。
+        if self._build_mode and "build_cancel" in tapped:
+            self.build_check.request()
 
         if cycling and not self._tool_cycle_latched:
             self._tool_cycle_latched = True
@@ -1114,6 +1124,11 @@ class Daemon:
             tapped = set(act_frame.tapped_actions)
             held = set(act_frame.held_actions)
             self._apply_build_toggle(held, tapped)
+            if self.build_check.take_result() and self._build_mode:
+                # 短按 Esc 后截图确认已回到普通层：退出建造层，长按退出一致的清理。
+                self._build_mode = False
+                self.build_check.cancel()
+                self.hub.publish(build_mode=False)
             dialogue_on = DIALOGUE_AVAILABLE and self.engine.config.dialogue_layer
             self.dialogue.set_enabled(dialogue_on)
             if not dialogue_on or self._build_mode:
@@ -1216,6 +1231,10 @@ class Daemon:
                 target=self.dialogue.run, args=(bg_stop,), name="petitpad-dialogue", daemon=True,
             )
             dialogue_thread.start()
+            build_check_thread = threading.Thread(
+                target=self.build_check.run, args=(bg_stop,), name="petitpad-buildcheck", daemon=True,
+            )
+            build_check_thread.start()
 
         with _high_res_timer():
             next_tick = time.monotonic()
