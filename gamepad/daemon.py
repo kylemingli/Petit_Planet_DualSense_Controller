@@ -1202,7 +1202,10 @@ class Daemon:
 
             tapped = set(act_frame.tapped_actions)
             held = set(act_frame.held_actions)
-            self._apply_build_toggle(held, tapped)
+            # 对话层 / 烹饪层激活时不处理建造层开关：RB+Y(planet_build) 是原始组合动作，
+            # 若先走 _apply_build_toggle 会直接进建造层（哪怕层路由随后会过滤掉它）。
+            if not (self.dialogue.active or self.cooking.active):
+                self._apply_build_toggle(held, tapped)
             if self.build_check.take_result() and self._build_mode:
                 # 短按 Esc 后截图确认已回到普通层：退出建造层，长按退出一致的清理。
                 self._build_mode = False
