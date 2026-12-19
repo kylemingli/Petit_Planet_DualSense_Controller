@@ -922,11 +922,11 @@ class Daemon:
         if Button.EAST not in cmd.pressed:
             self._cook_b_latched = False
         if "phone" in held:
-            # 长按 B = Esc：先退出烹饪层，再像 F 一样延迟识别是否仍在烹饪顶层
-            # （子层里 Esc 可能只退回顶层菜单，识别到就恢复烹饪层）。
+            # 长按 B = Esc：先保持烹饪层映射，定时截图反馈；只有识别到普通层特征
+            # 才关闭烹饪层（子层 Esc 回烹饪顶层时映射不丢）。普通层不走这里。
             if not self._cook_b_latched:
                 self._cook_b_latched = True
-                self.cooking.request_b_exit(now)
+                self.cooking.request_exit_check(now)
                 self._cook_click_queue.clear()
             out_held.add("phone")
             return out_tapped, out_held

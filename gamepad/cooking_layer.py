@@ -14,8 +14,9 @@
   * LB + → = 详情按钮（文字 + 箭头居中）
   * → = 数量循环：先截图读黄色气泡里的数字（1~5）；下降阶段到 1 转上升，
     上升阶段以「+ 按钮变灰」判断到最大后转回下降
-  * 长按 B = Esc 退出；随后像 F 一样延迟识别是否仍在烹饪顶层（子层 Esc 可能只
-    退回顶层菜单），是则恢复烹饪层
+  * 长按 B = Esc 退出保护：先保持烹饪层映射，0.15s 起每 0.1s 截图反馈是否已回
+    普通层；识别到普通层特征（Esc / Q C Enter / 背包）才关闭烹饪层，否则保持
+    （子层 Esc 退回烹饪顶层时映射不丢）。普通层长按 B 不受影响。
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
 """
 from __future__ import annotations
@@ -33,7 +34,13 @@ except Exception:  # 精简构建 / 缺 Pillow
     ImageGrab = None
     AVAILABLE = False
 
-from .dialogue_layer import _box_px, _ncc
+from .dialogue_layer import (
+    _bag_hud_present,
+    _bl_hud_present,
+    _box_px,
+    _esc_present,
+    _ncc,
+)
 from .sink import foreground_game_client
 from . import cooking_templates as T
 
@@ -84,6 +91,11 @@ ENTRY_DELAY = 0.5
 ENTRY_TIMEOUT = 2.5
 CONFIRM_FRAMES = 2
 QTY_DELAY = 0.15
+# 长按 B（Esc）后的退出保护：保持烹饪层，靠截图反馈判断是否已回普通层。
+# 0.15s 起每 0.1s 看一次，最长 1s；普通层特征命中 1 次就退出烹饪层。
+EXIT_CHECK_DELAY = 0.15
+EXIT_CHECK_INTERVAL = 0.1
+EXIT_CHECK_TIMEOUT = 1.0
 
 _TEMPLATE_CACHE: dict[str, object] = {}
 _DIGIT_CACHE: dict[str, bytes] = {}
@@ -246,9 +258,9 @@ class CookingLayer:
         # 数量循环方向：down=从最大往 1 降；up=从 1 往最大升。
         self._qty_phase = "down"
         self._click: tuple[float, float] | None = None
-        # 长按 B（Esc）之后：像 F 一样再识别一次是否仍在烹饪顶层。
-        self._pending_from_b = False
-        self._saved_category = 0
+        # 长按 B（Esc）后的退出保护：保持烹饪层，定时截图反馈是否回到普通层。
+        self._exit_next: float | None = None
+        self._exit_until = 0.0
         self._reported = ""
 
     @property
@@ -266,37 +278,51 @@ class CookingLayer:
                 return
             self._pending_at = time.monotonic() if now is None else now
             self._confirm = 0
-            self._pending_from_b = False
 
     def deactivate(self) -> None:
         with self._lock:
             self.active = False
             self._pending_at = None
             self._confirm = 0
-            self._pending_from_b = False
-            self._saved_category = 0
+            self._exit_next = None
+            self._exit_until = 0.0
             self._category = 0
             self._qty_at = None
             self._qty_phase = "down"
             self._click = None
 
-    def request_b_exit(self, now: float | None = None) -> None:
-        """长按 B 发出 Esc 后：先退出层，再像 F 一样 0.5s 后识别当前是否仍是烹饪顶层。
+    def request_exit_check(self, now: float | None = None) -> None:
+        """长按 B 发出 Esc 后：先保持烹饪层，定时截图反馈是否已回普通层。
 
-        子层里按 Esc 可能只退回烹饪顶层（不是普通层）：识别到烹饪特征就恢复层
-        （分类状态恢复原值）；识别到普通层/失败就保持退出。
+        只有截图明确识别到普通层特征才关闭烹饪层；否则保持（子层 Esc 回烹饪顶层
+        时映射不丢）。普通层长按 B 不会走到这里。
         """
+        if not self.active:
+            return
+        now = time.monotonic() if now is None else now
         with self._lock:
             if not self.active:
                 return
-            self._saved_category = self._category
-            self.active = False
-            self._pending_at = time.monotonic() if now is None else now
-            self._pending_from_b = True
-            self._confirm = 0
+            self._exit_next = now + EXIT_CHECK_DELAY
+            self._exit_until = now + EXIT_CHECK_TIMEOUT
             self._qty_at = None
-            self._qty_phase = "down"
             self._click = None
+
+    def _check_normal_layer(self) -> bool:
+        """截图反馈：当前是否已是普通层（Esc 键帽 / Q C Enter / 背包任一命中）。"""
+        image = self._grab()
+        if image is None:
+            return False
+        try:
+            gray = image.convert("L")
+            w, h = gray.size
+            return bool(
+                _esc_present(gray, w, h)
+                or _bl_hud_present(gray, w, h)
+                or _bag_hud_present(gray, w, h)
+            )
+        except Exception:
+            return False
 
     def cycle_category(self) -> tuple[float, float] | None:
         """按固定顺序返回下一次 RB+X 要点击的分类图标坐标，并推进状态。"""
@@ -311,6 +337,8 @@ class CookingLayer:
         """→ 键触发的数量循环：延迟截图读数字，读到了由 daemon 取走点击目标。"""
         with self._lock:
             if not self.active:
+                return
+            if self._exit_next is not None:
                 return
             if self._qty_at is not None:
                 return
@@ -335,13 +363,14 @@ class CookingLayer:
             return
         with self._lock:
             pending = self._pending_at
-            from_b = self._pending_from_b
             active = self.active
             qty_at = self._qty_at
+            exit_next = self._exit_next
+            exit_until = self._exit_until
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
-            if not from_b and self.f_held is not None and self.f_held():
+            if self.f_held is not None and self.f_held():
                 with self._lock:
                     self._pending_at = None
                     self._confirm = 0
@@ -354,16 +383,12 @@ class CookingLayer:
                         self.active = True
                         self._pending_at = None
                         self._confirm = 0
-                        if from_b:
-                            # 子层 Esc 只退回烹饪顶层：恢复进入子层前的分类状态。
-                            self._category = self._saved_category
-                        else:
-                            self._category = 0
-                        self._pending_from_b = False
-                        self._saved_category = 0
+                        self._category = 0
                         self._qty_at = None
                         self._qty_phase = "down"
                         self._click = None
+                        self._exit_next = None
+                        self._exit_until = 0.0
                         self._reported = "cook_enter"
                 return
             if hits is not None:
@@ -372,8 +397,19 @@ class CookingLayer:
                 with self._lock:
                     self._pending_at = None
                     self._confirm = 0
-                    self._pending_from_b = False
-                    self._saved_category = 0
+            return
+        if active and exit_next is not None and now >= exit_next:
+            # 退出保护：保持烹饪层，等截图反馈确认已回普通层才关闭烹饪层。
+            if self._check_normal_layer():
+                self.deactivate()
+                with self._lock:
+                    self._reported = "cook_exit_normal"
+                return
+            with self._lock:
+                if now >= exit_until:
+                    self._exit_next = None
+                else:
+                    self._exit_next = now + EXIT_CHECK_INTERVAL
             return
         if active and qty_at is not None and now >= qty_at:
             with self._lock:
