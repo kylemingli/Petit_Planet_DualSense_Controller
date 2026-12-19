@@ -922,16 +922,17 @@ class Daemon:
         if Button.EAST not in cmd.pressed:
             self._cook_b_latched = False
         if "phone" in held:
-            # 长按 B = Esc，并立刻退出烹饪层（游戏唯一出口，不做额外检测）。
+            # 长按 B = Esc：先退出烹饪层，再像 F 一样延迟识别是否仍在烹饪顶层
+            # （子层里 Esc 可能只退回顶层菜单，识别到就恢复烹饪层）。
             if not self._cook_b_latched:
                 self._cook_b_latched = True
-                self.cooking.deactivate()
+                self.cooking.request_b_exit(now)
                 self._cook_click_queue.clear()
             out_held.add("phone")
             return out_tapped, out_held
         if Button.SOUTH in cmd.just_pressed:
-            # A = 鼠标右键单击：sprint 动作在 sink 里输出 mouse_right tap。
-            out_tapped.add("sprint")
+            # A = 鼠标左键单击：confirm_click 在 sink 里输出 mouse_left tap。
+            out_tapped.add("confirm_click")
         if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
             target = self.cooking.cycle_category()
             if target is not None:

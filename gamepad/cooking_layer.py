@@ -6,14 +6,16 @@
   命中 >= 3 个；F 后等 500ms 截图，两帧确认。（进入时分类一定是简单页，但其它
   分类下前 3 个特征仍命中 3 个，所以简单文字是否变化不影响进入。）
 - 进入后分类状态从「简单」开始。按键全部是固定坐标点击：
-  * A = 鼠标右键单击（tapped 里的 sprint 动作就是右键单击）
+  * A = 鼠标左键单击（confirm_click）
   * RB + X = 按当前分类顺序点击下一个分类图标（不截图确认）
   * Y = 烹饪能力（整块可点，点文字中心）
   * LT = 左下角图标（只有图标可点，点图标中心）
   * LB + ↑ = 熟练度等级的黑色圆形图标
   * LB + → = 详情按钮（文字 + 箭头居中）
-  * → = 数量循环：先截图读黄色气泡里的数字（1~5），>1 点 −，=1 点 +
-  * 长按 B = Esc 退出（游戏唯一出口，不需额外退出检测）
+  * → = 数量循环：先截图读黄色气泡里的数字（1~5）；下降阶段到 1 转上升，
+    上升阶段以「+ 按钮变灰」判断到最大后转回下降
+  * 长按 B = Esc 退出；随后像 F 一样延迟识别是否仍在烹饪顶层（子层 Esc 可能只
+    退回顶层菜单），是则恢复烹饪层
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
 """
 from __future__ import annotations
@@ -69,6 +71,9 @@ CATEGORY_TARGETS = (
 
 # 数量气泡搜索区域（黄色气泡；x 随滑块移动，y 固定）
 BUBBLE_BOX = (990 / 1680, 916 / 1050, 1290 / 1680, 960 / 1050)
+# 减号旁边「+」按钮区域：亮=可加（未到最大）；灰=已到最大份数。
+PLUS_BOX = (1275 / 1680, 965 / 1050, 1315 / 1680, 1005 / 1050)
+PLUS_BRIGHT_FRACTION = 0.30
 # 数字字形裁剪（相对气泡中心 x，y 为参考分辨率下的固定行）
 DIGIT_Y0 = 925
 DIGIT_Y1 = 946
@@ -132,8 +137,32 @@ def feature_hits(rgb) -> int:
         return 0
 
 
-def _read_quantity(rgb, w: int, h: int) -> int | None:
-    """找黄色气泡并识别其中的数字 1~5；找不到 / 读不出返回 None。"""
+def _plus_disabled(rgb, w: int, h: int) -> bool:
+    """「+」按钮是否变灰（达到最大份数）。"""
+    try:
+        x0 = int(round(PLUS_BOX[0] * w))
+        y0 = int(round(PLUS_BOX[1] * h))
+        x1 = int(round(PLUS_BOX[2] * w))
+        y1 = int(round(PLUS_BOX[3] * h))
+        px = rgb.load()
+        total = bright = 0
+        for y in range(max(0, y0), min(h, y1)):
+            for x in range(max(0, x0), min(w, x1)):
+                r, g, b = px[x, y]
+                total += 1
+                if (r + g + b) / 3.0 > 180:
+                    bright += 1
+        return total > 0 and bright / total < PLUS_BRIGHT_FRACTION
+    except Exception:
+        return False
+
+
+def _read_quantity(rgb, w: int, h: int) -> tuple[int, bool] | None:
+    """找黄色气泡并识别其中的数字 1~5。
+
+    返回 (数字, 是否已达最大份数)；找不到 / 读不出返回 None。
+    最大份数由「+」按钮是否变灰判断（多张截图验证：最大时 + 是灰色）。
+    """
     if Image is None or rgb is None:
         return None
     try:
@@ -196,7 +225,7 @@ def _read_quantity(rgb, w: int, h: int) -> int | None:
                 best_digit = digit
         if best_digit is None or best_score < DIGIT_IOU_MIN:
             return None
-        return int(best_digit)
+        return int(best_digit), _plus_disabled(rgb, w, h)
     except Exception:
         return None
 
@@ -214,7 +243,12 @@ class CookingLayer:
         self._confirm = 0
         self._category = 0
         self._qty_at: float | None = None
+        # 数量循环方向：down=从最大往 1 降；up=从 1 往最大升。
+        self._qty_phase = "down"
         self._click: tuple[float, float] | None = None
+        # 长按 B（Esc）之后：像 F 一样再识别一次是否仍在烹饪顶层。
+        self._pending_from_b = False
+        self._saved_category = 0
         self._reported = ""
 
     @property
@@ -232,14 +266,36 @@ class CookingLayer:
                 return
             self._pending_at = time.monotonic() if now is None else now
             self._confirm = 0
+            self._pending_from_b = False
 
     def deactivate(self) -> None:
         with self._lock:
             self.active = False
             self._pending_at = None
             self._confirm = 0
+            self._pending_from_b = False
+            self._saved_category = 0
             self._category = 0
             self._qty_at = None
+            self._qty_phase = "down"
+            self._click = None
+
+    def request_b_exit(self, now: float | None = None) -> None:
+        """长按 B 发出 Esc 后：先退出层，再像 F 一样 0.5s 后识别当前是否仍是烹饪顶层。
+
+        子层里按 Esc 可能只退回烹饪顶层（不是普通层）：识别到烹饪特征就恢复层
+        （分类状态恢复原值）；识别到普通层/失败就保持退出。
+        """
+        with self._lock:
+            if not self.active:
+                return
+            self._saved_category = self._category
+            self.active = False
+            self._pending_at = time.monotonic() if now is None else now
+            self._pending_from_b = True
+            self._confirm = 0
+            self._qty_at = None
+            self._qty_phase = "down"
             self._click = None
 
     def cycle_category(self) -> tuple[float, float] | None:
@@ -279,12 +335,13 @@ class CookingLayer:
             return
         with self._lock:
             pending = self._pending_at
+            from_b = self._pending_from_b
             active = self.active
             qty_at = self._qty_at
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
-            if self.f_held is not None and self.f_held():
+            if not from_b and self.f_held is not None and self.f_held():
                 with self._lock:
                     self._pending_at = None
                     self._confirm = 0
@@ -297,8 +354,15 @@ class CookingLayer:
                         self.active = True
                         self._pending_at = None
                         self._confirm = 0
-                        self._category = 0
+                        if from_b:
+                            # 子层 Esc 只退回烹饪顶层：恢复进入子层前的分类状态。
+                            self._category = self._saved_category
+                        else:
+                            self._category = 0
+                        self._pending_from_b = False
+                        self._saved_category = 0
                         self._qty_at = None
+                        self._qty_phase = "down"
                         self._click = None
                         self._reported = "cook_enter"
                 return
@@ -308,14 +372,28 @@ class CookingLayer:
                 with self._lock:
                     self._pending_at = None
                     self._confirm = 0
+                    self._pending_from_b = False
+                    self._saved_category = 0
             return
         if active and qty_at is not None and now >= qty_at:
             with self._lock:
                 self._qty_at = None
-            number = self._capture_quantity()
-            if number is not None:
+            result = self._capture_quantity()
+            if result is not None:
+                number, at_max = result
                 with self._lock:
-                    self._click = CLICK_MINUS if number > 1 else CLICK_PLUS
+                    if at_max:
+                        # 到最大份数：只有数 > 1 才点 −，切回下降。
+                        if number > 1:
+                            self._click = CLICK_MINUS
+                            self._qty_phase = "down"
+                    elif self._qty_phase == "up":
+                        self._click = CLICK_PLUS
+                    elif number > 1:
+                        self._click = CLICK_MINUS
+                    else:
+                        self._click = CLICK_PLUS
+                        self._qty_phase = "up"
             return
 
     def _grab(self):
@@ -336,7 +414,7 @@ class CookingLayer:
         except Exception:
             return None
 
-    def _capture_quantity(self) -> int | None:
+    def _capture_quantity(self) -> tuple[int, bool] | None:
         image = self._grab()
         if image is None:
             return None
