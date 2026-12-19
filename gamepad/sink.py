@@ -875,6 +875,11 @@ class InputSink:
         # 否则队列稍一积压新脉冲会在启动的同一帧立刻过期。
         self._key_pulse_until = {vk: ts + TAP_HOLD_SECONDS for vk in vks}
 
+    def key_held(self, name: str) -> bool:
+        """该键盘键当前是否真的按着（供对话层判断长按 F，跳过截图识别）。"""
+        vk = VK.get(name)
+        return vk is not None and vk in self._keys
+
     def _sync_keys(self, wanted: set[int]) -> None:
         """把内部按键状态同步到系统，只有发送成功的事件才提交状态（H3）。
 

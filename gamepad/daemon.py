@@ -330,6 +330,7 @@ class Daemon:
         self.touchpad = TouchpadProcessor()
         self.sink = InputSink()
         self.sink.on_f_press = self._on_f_emitted
+        self.dialogue.f_held = lambda: self.sink.key_held("F")
         self.devices = []
         self.index = index
         self._selected_device_id = ""
@@ -842,7 +843,8 @@ class Daemon:
             return
         if self.dialogue.active:
             # 对话层内再按 F（A 也会发 F）：刷新胶囊/判断是否已退出，不做定时采样。
-            self.dialogue.request_refresh(capsules=True)
+            # F 若长按（到点时仍按着）则跳过截图。
+            self.dialogue.request_refresh(capsules=True, from_f=True)
             return
         self.dialogue.request_enter()
 

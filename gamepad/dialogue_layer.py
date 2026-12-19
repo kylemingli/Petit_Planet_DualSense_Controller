@@ -359,6 +359,9 @@ class DialogueLayer:
         self._confirm = 0
         self._refresh_at: float | None = None
         self._refresh_capsules = False
+        self._refresh_from_f = False
+        # 由 daemon 注入：F 键当前是否仍按着（长按 F 跳过截图识别）。
+        self.f_held = None
         self._jump = 0
         self._capsules: list[tuple[int, int]] = []
         self._target: tuple[int, int] | None = None
@@ -387,17 +390,20 @@ class DialogueLayer:
             if self.active:
                 self._jump = 1 if direction >= 0 else -1
 
-    def request_refresh(self, now: float | None = None, *, capsules: bool = False) -> None:
+    def request_refresh(self, now: float | None = None, *, capsules: bool = False,
+                        from_f: bool = False) -> None:
         """对话层内按 F（含 A 的交互 F）时：稍后重新截图，刷新胶囊/判断退出。
 
         capsules=True 才做胶囊识别（按 F 时选项可能变化）；推左摇杆等只判断退出，
-        跳过胶囊识别可省掉大部分计算。
+        跳过胶囊识别可省掉大部分计算。from_f=True 表示由 F 触发：到点时若 F 仍
+        按着（长按），跳过这次截图，因为进入对话是点击 F。
         """
         with self._lock:
             if not self.active:
                 return
             self._refresh_at = (time.monotonic() if now is None else now) + REFRESH_DELAY
             self._refresh_capsules = capsules
+            self._refresh_from_f = from_f
 
     def deactivate(self, reset_cursor: bool = True) -> None:
         with self._lock:
@@ -407,6 +413,7 @@ class DialogueLayer:
             self._confirm = 0
             self._refresh_at = None
             self._refresh_capsules = False
+            self._refresh_from_f = False
             self._jump = 0
             self._capsules = []
             if was_active and reset_cursor:
@@ -445,6 +452,12 @@ class DialogueLayer:
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
+            if self.f_held is not None and self.f_held():
+                # F 仍按着 = 长按：跳过本次截图识别（进入对话是点击 F）。
+                with self._lock:
+                    self._pending_at = None
+                    self._confirm = 0
+                return
             # 进入确认只需要 HUD + 气泡，不做胶囊识别。
             result = self._capture(include_capsules=False)
             if result is not None and result.state == "dialog":
@@ -481,6 +494,10 @@ class DialogueLayer:
         with self._lock:
             self._refresh_at = None
             self._refresh_capsules = False
+            refresh_from_f = self._refresh_from_f
+            self._refresh_from_f = False
+        if refresh_from_f and self.f_held is not None and self.f_held():
+            return
         result = self._capture(include_capsules=refresh_capsules)
         if result is None:
             return
@@ -501,6 +518,7 @@ class DialogueLayer:
             self._confirm = 0
             self._refresh_at = None
             self._refresh_capsules = False
+            self._refresh_from_f = False
             self._jump = 0
             self._capsules = []
             self._target = None
