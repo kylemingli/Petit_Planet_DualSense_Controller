@@ -153,6 +153,9 @@ ENTRY_TIMEOUT = 2.5
 CONFIRM_FRAMES = 2
 # 对话层内只有再次按 F（A 也会发 F）时才刷新截图与胶囊；不再定时采样。
 REFRESH_DELAY = 0.5
+# 缓存为空时按方向键触发一次胶囊识别：0.15s 后截图，失败后 0.5s 冷却。
+PROBE_DELAY = 0.15
+PROBE_COOLDOWN = 0.5
 JUMP_RADIUS_PX = 120
 
 
@@ -396,6 +399,23 @@ def _capsule_scan(rgb, gray, w: int, h: int):
     return centers, oversized
 
 
+def _detect_capsules(rgb, gray, w: int, h: int, bubble: bool | None = None) -> list[tuple[int, int]]:
+    """胶囊识别：主算法 + 白字锚点兜底（有粘连超限块时合并去重）。
+
+    bubble 为 None 时只在需要兜底时才检查白气泡（方向键触发的胶囊识别走这条）。
+    """
+    capsules, oversized = _capsule_scan(rgb, gray, w, h)
+    if oversized:
+        if bubble is None:
+            bubble = _bubble_present(rgb, w, h)
+        if bubble:
+            for point in _text_anchor_centers(rgb, gray, w, h, oversized):
+                if all(abs(point[0] - q[0]) > 20 or abs(point[1] - q[1]) > 20 for q in capsules):
+                    capsules.append(point)
+            capsules.sort(key=lambda p: p[1])
+    return capsules
+
+
 def analyze(rgb, include_capsules: bool = True) -> Detection:
     w, h = rgb.size
     gray = rgb.convert("L")
@@ -405,10 +425,7 @@ def analyze(rgb, include_capsules: bool = True) -> Detection:
         return Detection("normal", True, bubble, [])
     if include_capsules:
         # 没有气泡也可能存在胶囊（用户确认），退出判定需要胶囊信息。
-        capsules, oversized = _capsule_scan(rgb, gray, w, h)
-        if not capsules and bubble and oversized:
-            # 白气泡 + 主算法 0 胶囊 + 存在粘连超限块：白字锚点兜底。
-            capsules = _text_anchor_centers(rgb, gray, w, h, oversized)
+        capsules = _detect_capsules(rgb, gray, w, h, bubble)
     else:
         capsules = []
     if bubble:
@@ -430,6 +447,10 @@ class DialogueLayer:
         self._refresh_from_f = False
         # 由 daemon 注入：F 键当前是否仍按着（长按 F 跳过截图识别）。
         self.f_held = None
+        # 缓存为空时，方向键触发的胶囊识别（一次性、带冷却）。
+        self._probe_at: float | None = None
+        self._probe_dir = 0
+        self._probe_retry_at = 0.0
         self._jump = 0
         self._capsules: list[tuple[int, int]] = []
         self._target: tuple[int, int] | None = None
@@ -454,9 +475,21 @@ class DialogueLayer:
             self._confirm = 0
 
     def request_jump(self, direction: int) -> None:
+        now = time.monotonic()
         with self._lock:
-            if self.active:
+            if not self.active:
+                return
+            if self._capsules:
                 self._jump = 1 if direction >= 0 else -1
+                return
+            # 缓存为空：方向键说明玩家已经看到选项，触发一次胶囊识别。
+            # 识别在途/刷新在途/冷却中都忽略，避免连续截图。
+            if self._probe_at is not None or self._refresh_at is not None:
+                return
+            if now < self._probe_retry_at:
+                return
+            self._probe_at = now + PROBE_DELAY
+            self._probe_dir = 1 if direction >= 0 else -1
 
     def request_refresh(self, now: float | None = None, *, capsules: bool = False,
                         from_f: bool = False) -> None:
@@ -482,6 +515,9 @@ class DialogueLayer:
             self._refresh_at = None
             self._refresh_capsules = False
             self._refresh_from_f = False
+            self._probe_at = None
+            self._probe_dir = 0
+            self._probe_retry_at = 0.0
             self._jump = 0
             self._capsules = []
             if was_active and reset_cursor:
@@ -516,6 +552,7 @@ class DialogueLayer:
             active = self.active
             refresh_at = self._refresh_at
             refresh_capsules = self._refresh_capsules
+            probe_at = self._probe_at
             capsules = list(self._capsules)
         if pending is not None:
             if now - pending < ENTRY_DELAY:
@@ -557,6 +594,23 @@ class DialogueLayer:
                     with self._lock:
                         self._target = target
             return
+        if active and probe_at is not None and now >= probe_at:
+            # 缓存为空时方向键触发的胶囊识别（只算胶囊），识别到这次按键立即跳。
+            with self._lock:
+                self._probe_at = None
+                direction = self._probe_dir
+                self._probe_dir = 0
+            points = self._capture_capsules()
+            if points:
+                target = self._pick_target(points, direction)
+                with self._lock:
+                    self._capsules = points
+                    if target is not None:
+                        self._target = target
+            else:
+                with self._lock:
+                    self._probe_retry_at = now + PROBE_COOLDOWN
+            return
         if not active or refresh_at is None or now < refresh_at:
             return
         with self._lock:
@@ -587,6 +641,9 @@ class DialogueLayer:
             self._refresh_at = None
             self._refresh_capsules = False
             self._refresh_from_f = False
+            self._probe_at = None
+            self._probe_dir = 0
+            self._probe_retry_at = 0.0
             self._jump = 0
             self._capsules = []
             self._target = None
@@ -607,6 +664,21 @@ class DialogueLayer:
             return points[0] if direction > 0 else points[-1]
         idx = (best_idx + (1 if direction > 0 else -1)) % len(points)
         return points[idx]
+
+    def _capture_capsules(self) -> list[tuple[int, int]]:
+        """只做胶囊识别（方向键触发用），返回屏幕坐标。"""
+        try:
+            bounds = foreground_game_client()
+            if bounds is None:
+                return []
+            image = ImageGrab.grab(bbox=bounds, all_screens=True).convert("RGB")
+            gray = image.convert("L")
+            w, h = gray.size
+            got = _detect_capsules(image, gray, w, h)
+            left, top, _right, _bottom = bounds
+            return [(left + x, top + y) for x, y in got]
+        except Exception:
+            return []
 
     def _capture(self, include_capsules: bool = True) -> Detection | None:
         try:
