@@ -240,17 +240,77 @@ def _bubble_present(rgb, w: int, h: int) -> bool:
 
 
 def _capsule_centers(rgb, gray, w: int, h: int) -> list[tuple[int, int]]:
-    """返回图像坐标系下按 y 排序的胶囊中心。
+    return _capsule_scan(rgb, gray, w, h)[0]
+
+
+def _text_anchor_centers(rgb, gray, w: int, h: int, boxes) -> list[tuple[int, int]]:
+    """白字锚点（兜底）：只在白气泡存在、主算法 0 胶囊且出现粘连超限块时调用。
+
+    找「暗底上的白字行」：白像素上下 3~10px 内有胶囊填充色，按行聚成文字行，
+    取文字行的中心。背景色接近胶囊导致主算法粘连时，这一路不再依赖整体连通域。
+    """
+    if not boxes:
+        return []
+    sx = w / 1680.0
+    sy = h / 1050.0
+    fr, fg, fb = CAPSULE_FILL
+    tol = CAPSULE_FILL_TOLERANCE
+    px = rgb.load()
+    gpx = gray.load()
+
+    def fill(x: int, y: int) -> bool:
+        r, g, b = px[x, y]
+        return abs(r - fr) <= tol and abs(g - fg) <= tol and abs(b - fb) <= tol
+
+    lines: list[list] = []
+    for bx0, by0, bx1, by1 in boxes:
+        cur = None
+        for y in range(max(3, by0), min(h - 3, by1)):
+            xs = []
+            for x in range(max(0, bx0), min(w, bx1)):
+                if gpx[x, y] < 180:
+                    continue
+                if not any(fill(x, y - d) for d in range(3, 11)):
+                    continue
+                if not any(fill(x, y + d) for d in range(3, 11)):
+                    continue
+                xs.append(x)
+            if len(xs) >= 4:
+                if cur is None:
+                    cur = [y, y, xs[:]]
+                else:
+                    cur[1] = y
+                    cur[2].extend(xs)
+            elif cur is not None:
+                lines.append(cur)
+                cur = None
+        if cur is not None:
+            lines.append(cur)
+    centers: list[tuple[int, int]] = []
+    for top, bottom, xs in lines:
+        hh = bottom - top + 1
+        if not (10 * sy <= hh <= 40 * sy):
+            continue
+        left, right = min(xs), max(xs)
+        if right - left < 20 * sx:
+            continue
+        centers.append(((left + right) // 2, (top + bottom) // 2))
+    centers.sort(key=lambda p: p[1])
+    return centers
+
+
+def _capsule_scan(rgb, gray, w: int, h: int):
+    """返回 (胶囊中心列表, 超限暗色块列表)。
 
     填充色掩码 → 形态学开运算（断开胶囊之间的暗影细连接）→ 连通域 →
-    高度/宽度/白字密度过滤。0059 六颗与 0025-0027 棕色背景三颗均验证可用。
+    高度/宽度/白字密度过滤。超限块（高度 > 上限）说明发生了粘连，供白字锚点兜底。
     """
     rx0, ry0, rx1, ry1 = CAPSULE_BOX
     x0, x1 = int(w * rx0), int(w * rx1)
     y0, y1 = int(h * ry0), int(h * ry1)
     rw, rh = x1 - x0, y1 - y0
     if rw < 20 or rh < 20:
-        return []
+        return [], []
     sx = w / 1680.0
     sy = h / 1050.0
     fr, fg, fb = CAPSULE_FILL
@@ -280,6 +340,7 @@ def _capsule_centers(rgb, gray, w: int, h: int) -> list[tuple[int, int]]:
     min_white = CAPSULE_TEXT_MIN_PX * sx * sy
     white = gray.point(lambda v: 255 if v >= 180 else 0)
     centers: list[tuple[int, int]] = []
+    oversized: list[tuple[int, int, int, int]] = []
     for start in range(sw * sh):
         if not on[start] or seen[start]:
             continue
@@ -317,7 +378,11 @@ def _capsule_centers(rgb, gray, w: int, h: int) -> list[tuple[int, int]]:
         left, right = min_x * ds, max_x * ds
         top, bottom = min_y * ds, max_y * ds
         bw, bh = right - left + 1, bottom - top + 1
-        if not (min_h <= bh <= max_h) or bw < min_w:
+        if bh > max_h:
+            # 粘连的超限块：记录给白字锚点兜底。
+            oversized.append((x0 + left, y0 + top, x0 + right, y0 + bottom))
+            continue
+        if bh < min_h or bw < min_w:
             continue
         white_count = white.crop(
             (x0 + left, y0 + top, x0 + right + 1, y0 + bottom + 1)
@@ -328,7 +393,7 @@ def _capsule_centers(rgb, gray, w: int, h: int) -> list[tuple[int, int]]:
             continue
         centers.append((x0 + (left + right) // 2, y0 + (top + bottom) // 2))
     centers.sort(key=lambda p: p[1])
-    return centers
+    return centers, oversized
 
 
 def analyze(rgb, include_capsules: bool = True) -> Detection:
@@ -340,7 +405,10 @@ def analyze(rgb, include_capsules: bool = True) -> Detection:
         return Detection("normal", True, bubble, [])
     if include_capsules:
         # 没有气泡也可能存在胶囊（用户确认），退出判定需要胶囊信息。
-        capsules = _capsule_centers(rgb, gray, w, h)
+        capsules, oversized = _capsule_scan(rgb, gray, w, h)
+        if not capsules and bubble and oversized:
+            # 白气泡 + 主算法 0 胶囊 + 存在粘连超限块：白字锚点兜底。
+            capsules = _text_anchor_centers(rgb, gray, w, h, oversized)
     else:
         capsules = []
     if bubble:
