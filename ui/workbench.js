@@ -441,7 +441,7 @@ let config = {
   touchpad_sensitivity: 1.0,
   invert_y: false, nintendo_confirm_east: false, target_any_window: false, auto_alt_mouse_mode: true,
   suppress_click_while_tool: true, menu_navigation: false, f_test_capture: false,
-  dialogue_layer: false
+  dialogue_layer: false, cooking_layer: false
 };
 // 截屏识别模块是否随包提供：由后端 menu_nav_available 下发，空壳构建为 false。
 let menuNavAvailable = true;
@@ -1003,6 +1003,8 @@ function syncConfigUI(cfg){
   if(fTest) fTest.checked = !!config.f_test_capture;
   const dlgLayer = document.getElementById("cfgDialogueLayer");
   if(dlgLayer) dlgLayer.checked = !!config.dialogue_layer;
+  const cookLayer = document.getElementById("cfgCookingLayer");
+  if(cookLayer) cookLayer.checked = !!config.cooking_layer;
   const dzLPct = Math.max(14, Math.round(config.deadzone_left * 68)) + "%";
   const dzRPct = Math.max(14, Math.round(config.deadzone_right * 68)) + "%";
   document.getElementById("dzCircleL").style.width = dzLPct;
@@ -1571,6 +1573,8 @@ function bindConfigInputs(){
   if(fTest) fTest.onchange = e => push({f_test_capture: e.target.checked});
   const dlgLayer = document.getElementById("cfgDialogueLayer");
   if(dlgLayer) dlgLayer.onchange = e => push({dialogue_layer: e.target.checked});
+  const cookLayer = document.getElementById("cfgCookingLayer");
+  if(cookLayer) cookLayer.onchange = e => push({cooking_layer: e.target.checked});
 }
 bindConfigInputs();
 

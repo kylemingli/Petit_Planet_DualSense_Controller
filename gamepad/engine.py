@@ -95,6 +95,8 @@ class EngineConfig:
     f_test_capture: bool = False
     # 对话层（测试）：F 触发识别，无 Esc + 白气泡进入；↑/↓ 跳胶囊。
     dialogue_layer: bool = False
+    # 烹饪层（测试）：F 触发识别，进入烹饪顶层菜单后固定坐标点击。
+    cooking_layer: bool = False
 
     def update(self, patch: dict) -> dict:
         # 所有数值项都走 _num：坏 config.json 或异常请求体里的非数字值只会保留
@@ -145,6 +147,8 @@ class EngineConfig:
             self.f_test_capture = patch["f_test_capture"] is True
         if "dialogue_layer" in patch:
             self.dialogue_layer = patch["dialogue_layer"] is True
+        if "cooking_layer" in patch:
+            self.cooking_layer = patch["cooking_layer"] is True
         return self.as_dict()
 
     def as_dict(self) -> dict:
@@ -165,6 +169,7 @@ class EngineConfig:
             "menu_navigation": self.menu_navigation,
             "f_test_capture": self.f_test_capture,
             "dialogue_layer": self.dialogue_layer,
+            "cooking_layer": self.cooking_layer,
         }
 
 

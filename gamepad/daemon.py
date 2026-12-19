@@ -12,6 +12,14 @@ from .bindings import ACTION_CATALOG, BindingStore, ChordResolver
 from .build_exit_check import BuildExitCheck
 from .devices import GamepadManager, list_hid_pads
 from .dialogue_layer import AVAILABLE as DIALOGUE_AVAILABLE, DialogueLayer
+from .cooking_layer import (
+    AVAILABLE as COOKING_AVAILABLE,
+    CLICK_DETAIL,
+    CLICK_FREE,
+    CLICK_POWER,
+    CLICK_SKILL,
+    CookingLayer,
+)
 from .engine import Command, ConfigStore, Engine, EngineConfig
 from .frame_input import (
     CLICK_SUPPRESS_WINDOW as CLICK_SUPPRESS_WINDOW,
@@ -56,6 +64,8 @@ BAG_DIRECTIONS = frozenset({Button.DPAD_UP, Button.DPAD_DOWN, Button.DPAD_LEFT, 
 DIALOGUE_ALLOWED_ACTIONS = frozenset({
     "interact", "confirm_click", "vault", "use_tool", "phone", "wheel_up", "wheel_down",
 })
+# 烹饪层固定坐标点击：光标移到目标后等一帧再点，给游戏 UI 悬停注册时间。
+COOK_CLICK_DELAY = 0.05
 
 
 def _log_runtime_error(text: str) -> None:
@@ -312,6 +322,10 @@ class Daemon:
         # 对话层（测试）：F 触发识别；只在普通层生效，与建造层/旧菜单层互斥。
         self.dialogue = DialogueLayer()
         self._dialogue_b_latched = False
+        # 烹饪层（测试）：与对话层同级，F 触发识别；固定坐标点击 + 数量循环。
+        self.cooking = CookingLayer()
+        self._cook_b_latched = False
+        self._cook_click_queue: list[tuple[float, float, float]] = []
         # 建造层短按 Esc 是否已退回普通层：延迟 1.5s 截图检查普通层 HUD 标志。
         self.build_check = BuildExitCheck()
         # 对话层内推左摇杆：静止→推动 的边沿触发一次识别（冷却 1s），用于发现
@@ -331,6 +345,7 @@ class Daemon:
         self.sink = InputSink()
         self.sink.on_f_press = self._on_f_emitted
         self.dialogue.f_held = lambda: self.sink.key_held("F")
+        self.cooking.f_held = lambda: self.sink.key_held("F")
         self.devices = []
         self.index = index
         self._selected_device_id = ""
@@ -387,6 +402,8 @@ class Daemon:
         self._menu_armed = False
         self._bag_direction = None
         self._last_menu_at = 0.0
+        self._cook_click_queue.clear()
+        self._cook_b_latched = False
 
     def _clear_input_state_locked(self) -> None:
         """在锁内统一释放输出并重置引擎、组合键和触控板状态。"""
@@ -833,20 +850,30 @@ class Daemon:
             self._tool_cycle_latched = False
 
     def _on_f_emitted(self) -> None:
-        """键盘 F 真正发出时：只有普通层才让对话层开始 500ms 后识别。
+        """键盘 F 真正发出时：只有普通层才让对话层 / 烹饪层开始 500ms 后识别。
 
         建造层（Y→F 找角度）和旧菜单层都不触发，保证「菜单判断只在普通层生效」。
+        对话层与烹饪层同级、互斥：各自由自己的特征识别命中后才会真正进入。
         """
-        if not DIALOGUE_AVAILABLE or not self.engine.config.dialogue_layer:
+        dialogue_on = DIALOGUE_AVAILABLE and self.engine.config.dialogue_layer
+        cooking_on = COOKING_AVAILABLE and self.engine.config.cooking_layer
+        if not (dialogue_on or cooking_on):
             return
         if self._build_mode or self._menu_consuming:
             return
         if self.dialogue.active:
             # 对话层内再按 F（A 也会发 F）：刷新胶囊/判断是否已退出，不做定时采样。
             # F 若长按（到点时仍按着）则跳过截图。
-            self.dialogue.request_refresh(capsules=True, from_f=True)
+            if dialogue_on:
+                self.dialogue.request_refresh(capsules=True, from_f=True)
             return
-        self.dialogue.request_enter()
+        if self.cooking.active:
+            # 烹饪层内 A 是鼠标右键、不再发 F；这里只做保护。
+            return
+        if dialogue_on:
+            self.dialogue.request_enter()
+        if cooking_on:
+            self.cooking.request_enter()
 
     def _route_dialogue_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
@@ -872,6 +899,55 @@ class Daemon:
         held = {a for a in held if a in DIALOGUE_ALLOWED_ACTIONS}
         tapped = {a for a in tapped if a in DIALOGUE_ALLOWED_ACTIONS}
         return tapped, held
+
+    def _queue_cook_click(self, norm: tuple[float, float], now: float) -> None:
+        """烹饪层固定坐标点击：先把光标移过去，到点后再真正点击（给游戏一帧悬停）。"""
+        if USER32 is None:
+            return
+        bounds = foreground_game_client()
+        if bounds is None:
+            return
+        left, top, right, bottom = bounds
+        x = left + int(round(norm[0] * (right - left)))
+        y = top + int(round(norm[1] * (bottom - top)))
+        USER32.SetCursorPos(x, y)
+        self._cook_click_queue.append((now + COOK_CLICK_DELAY, norm[0], norm[1]))
+
+    def _route_cooking_input(
+        self, cmd: Command, tapped: set[str], held: set[str], now: float,
+    ) -> tuple[set[str], set[str]]:
+        """烹饪顶层菜单：自定义按键全部改为固定坐标点击，长按 B 发 Esc 退出。"""
+        out_tapped: set[str] = set()
+        out_held: set[str] = set()
+        if Button.EAST not in cmd.pressed:
+            self._cook_b_latched = False
+        if "phone" in held:
+            # 长按 B = Esc，并立刻退出烹饪层（游戏唯一出口，不做额外检测）。
+            if not self._cook_b_latched:
+                self._cook_b_latched = True
+                self.cooking.deactivate()
+                self._cook_click_queue.clear()
+            out_held.add("phone")
+            return out_tapped, out_held
+        if Button.SOUTH in cmd.just_pressed:
+            # A = 鼠标右键单击：sprint 动作在 sink 里输出 mouse_right tap。
+            out_tapped.add("sprint")
+        if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
+            target = self.cooking.cycle_category()
+            if target is not None:
+                self._queue_cook_click(target, now)
+        if Button.NORTH in cmd.just_pressed:
+            self._queue_cook_click(CLICK_POWER, now)
+        if Button.R1 in cmd.pressed:
+            if Button.DPAD_UP in cmd.just_pressed:
+                self._queue_cook_click(CLICK_SKILL, now)
+            if Button.DPAD_RIGHT in cmd.just_pressed:
+                self._queue_cook_click(CLICK_DETAIL, now)
+        if Button.L2 in cmd.just_pressed:
+            self._queue_cook_click(CLICK_FREE, now)
+        if Button.DPAD_RIGHT in cmd.just_pressed and Button.R1 not in cmd.pressed:
+            self.cooking.request_quantity(now)
+        return out_tapped, out_held
 
     def _route_menu_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
@@ -1132,17 +1208,48 @@ class Daemon:
                 self.build_check.cancel()
                 self.hub.publish(build_mode=False)
             dialogue_on = DIALOGUE_AVAILABLE and self.engine.config.dialogue_layer
+            cooking_on = COOKING_AVAILABLE and self.engine.config.cooking_layer
             self.dialogue.set_enabled(dialogue_on)
+            self.cooking.set_enabled(cooking_on)
             if not dialogue_on or self._build_mode:
                 self.dialogue.deactivate()
+            if not cooking_on or self._build_mode:
+                self.cooking.deactivate()
+            if self.dialogue.active and self.cooking.active:
+                self.cooking.deactivate()
             if self.dialogue.active:
                 # 对话层：只放行 A / 滚轮 / 长按 B，↑/↓ 用于跳胶囊；旧菜单层不参与。
                 tapped, held = self._route_dialogue_input(cmd, tapped, held, now)
+                self._cook_click_queue.clear()
+                menu_click = False
+            elif self.cooking.active:
+                # 烹饪层：全部自定义（固定坐标点击），长按 B = Esc 退出。
+                self._dialogue_stick_moving = False
+                tapped, held = self._route_cooking_input(cmd, tapped, held, now)
                 menu_click = False
             else:
                 self._dialogue_stick_moving = False
                 tapped, menu_click = self._route_menu_input(cmd, tapped, held, now)
             dialogue_active = self.dialogue.active
+            cooking_active = self.cooking.active
+            if cooking_active:
+                # 数量数字识别完成后，worker 交来 −/+ 目标；排进点击队列。
+                click = self.cooking.take_click()
+                if click is not None:
+                    self._queue_cook_click(click, now)
+                # 到点的固定坐标点击：重新落一次光标再注入确认点击。
+                while self._cook_click_queue and self._cook_click_queue[0][0] <= now:
+                    _due, nx, ny = self._cook_click_queue.pop(0)
+                    bounds = foreground_game_client()
+                    if USER32 is not None and bounds is not None:
+                        left, top, right, bottom = bounds
+                        USER32.SetCursorPos(
+                            left + int(round(nx * (right - left))),
+                            top + int(round(ny * (bottom - top))),
+                        )
+                    tapped.add("confirm_click")
+            else:
+                self._cook_click_queue.clear()
             # 抑制 A 键附带的「确认点击」鼠标左键：游戏里左键=使用工具，
             # 拿着工具按 A 想跳跃/翻越，或在堆肥桶前按 A 配肥/收获肥料时，
             # 这个多余点击会被判成使用工具，把 F 交互挤掉。工具使用本身走
@@ -1151,7 +1258,7 @@ class Daemon:
             # 窗口内 RT 进入 held 就追溯性取消。截屏菜单导航激活时 bypass，不改其时序。
             tapped = self.click_suppressor.submit(
                 tapped, held, self.engine.config.suppress_click_while_tool, now,
-                bypass=self._menu_consuming or dialogue_active,
+                bypass=self._menu_consuming or dialogue_active or cooking_active,
             )
             # 仅 DualSense 特殊优化：切到触控板鼠标模式时自动按住 Alt 显现游戏光标。
             menu = self._menu_consuming
@@ -1162,6 +1269,7 @@ class Daemon:
                 hold_alt=not menu and self._auto_show_mouse_hold(device, tp_event.mode),
                 allow_any_window=self.engine.config.target_any_window,
                 dialogue_layer=dialogue_active,
+                cooking_layer=cooking_active,
             )
             target = self.dialogue.take_cursor_target()
             if target is not None and USER32 is not None:
@@ -1233,6 +1341,10 @@ class Daemon:
                 target=self.dialogue.run, args=(bg_stop,), name="petitpad-dialogue", daemon=True,
             )
             dialogue_thread.start()
+            cooking_thread = threading.Thread(
+                target=self.cooking.run, args=(bg_stop,), name="petitpad-cooking", daemon=True,
+            )
+            cooking_thread.start()
             build_check_thread = threading.Thread(
                 target=self.build_check.run, args=(bg_stop,), name="petitpad-buildcheck", daemon=True,
             )

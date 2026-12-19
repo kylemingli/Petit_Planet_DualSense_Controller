@@ -146,24 +146,30 @@ def plan_frame_input(
     hold_alt: bool,
     allow_any_window: bool,
     dialogue_layer: bool = False,
+    cooking_layer: bool = False,
 ) -> FrameInput:
-    swipe_target = swipes.get(touchpad.swipe, "") if touchpad.swipe and not (menu_consuming or dialogue_layer) else ""
+    swipe_target = (
+        swipes.get(touchpad.swipe, "")
+        if touchpad.swipe and not (menu_consuming or dialogue_layer or cooking_layer)
+        else ""
+    )
     if swipe_target:
         tapped = tapped | {swipe_target}
 
     return FrameInput(
         # 对话层不屏蔽左摇杆：层判断/退出不够及时时，玩家仍能移动人物。
-        move_x=0 if menu_consuming else cmd.move_x,
-        move_y=0 if menu_consuming else cmd.move_y,
+        # 烹饪层只保留右摇杆鼠标与长按 B，移动在层内屏蔽。
+        move_x=0 if (menu_consuming or cooking_layer) else cmd.move_x,
+        move_y=0 if (menu_consuming or cooking_layer) else cmd.move_y,
         # 对话层必须保留右摇杆鼠标（用户自己移动光标点选）；只有旧菜单层屏蔽视角。
         look_x=0 if menu_consuming else cmd.look_x,
         look_y=0 if menu_consuming else cmd.look_y,
         held_actions=held,
         tapped_actions=frozenset(tapped),
-        touch_mouse_dx=0 if menu_consuming else touchpad.mouse_dx,
-        touch_mouse_dy=0 if menu_consuming else touchpad.mouse_dy,
-        touch_left_tap=menu_click or (not menu_consuming and touchpad.mouse_left_tap),
-        touch_right_tap=not menu_consuming and touchpad.mouse_right_tap,
+        touch_mouse_dx=0 if (menu_consuming or cooking_layer) else touchpad.mouse_dx,
+        touch_mouse_dy=0 if (menu_consuming or cooking_layer) else touchpad.mouse_dy,
+        touch_left_tap=menu_click or (not menu_consuming and not cooking_layer and touchpad.mouse_left_tap),
+        touch_right_tap=not menu_consuming and not cooking_layer and touchpad.mouse_right_tap,
         hold_alt_override=hold_alt,
         allow_any_window=not menu_consuming and allow_any_window,
     )
