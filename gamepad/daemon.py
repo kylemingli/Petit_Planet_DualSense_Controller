@@ -20,6 +20,7 @@ from .cooking_layer import (
     CLICK_SKILL,
     CLICK_PIN,
     CLICK_START,
+    FREE_APPLIANCE_TOGGLE,
     COOK_RECIPE_CURSOR,
     PANEL_DEFAULT_CURSOR,
     PANEL_DETAIL,
@@ -1055,11 +1056,16 @@ class Daemon:
                 self.cooking.request_panel_minus(now)
                 return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.DPAD_LEFT in cmd.just_pressed:
-                # RB+←：厨具 4 个固定坐标循环。
+                # RB+←：3 个厨具图标循环。
                 target = self.cooking.free_appliance_step()
                 if target is not None:
                     self._cancel_cook_restore()
                     self._queue_cook_click(target, now)
+                return out_tapped, out_held
+            if Button.R1 in cmd.pressed and Button.DPAD_RIGHT in cmd.just_pressed:
+                # RB+→：独立开/关厨具弹窗（点底部呼出/当前）。
+                self._cancel_cook_restore()
+                self._queue_cook_click(FREE_APPLIANCE_TOGGLE, now)
                 return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.DPAD_DOWN in cmd.just_pressed:
                 self._cancel_cook_restore()
