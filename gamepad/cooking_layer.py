@@ -19,11 +19,16 @@
     （子层 Esc 退回烹饪顶层时映射不丢）。普通层长按 B 不受影响。
 - 食材面板子状态（顶层 RB+↓ 点击右侧下一个食材槽打开；面板不会自动关闭）：
   * 右侧食材槽检测亮色圆环（2 个/3 个布局都支持），按 y 从上到下循环点击
-  * 十字键：在当前可见 4 列网格内移动一格，只把光标移到格子中心（不点击）；
-    点击由 A（鼠标左键）手动完成；到边界光标保持当前格
-  * 左键拖动一屏（LB+↑/↓，停 0.5s 再松开），不同时点击；滚动后重新识别格子，
-    画面变化则光标放第一完整格，没变（已到底）则保持
-  * RB+↓：切下一个食材槽（面板随之换成对应分类）；长按 B = Esc 关面板回顶层
+  * 背景参照固定：白框外沿、列表可视区、4 列 x、8 个完整行 y；有效交点 =
+    8 行 x 4 列 = 32 个，底部半行不纳入。面板出现只用固定背景锚点确认；
+    鼠标目标来自固定交点网格，不再逐格识别（不会因某格识别失败整格跳过）
+  * 十字键：在 32 个固定交点内移动，只把光标移到交点（不点击）；点击由 A
+    手动完成；到边界光标保持
+  * LB+↑/↓：程序固定拖动 第 8 行交点(267,864) <-> 第 2 行交点(267,316)，
+    正好 6 行（停 0.5s 再松开）；无论方向，松手后光标都回到第 2 行交点
+    (267,316)（上滚时只回位不点击）
+  * RB+↓：切下一个食材槽（面板随之换成对应分类，光标回第一交点）；
+    长按 B = Esc 关面板回顶层
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
 """
 from __future__ import annotations
@@ -119,9 +124,34 @@ CELL_MAX_PX = 92
 PANEL_OPEN_DELAY = 0.35
 PANEL_RETRY_INTERVAL = 0.15
 PANEL_OPEN_TIMEOUT = 1.2
-# 一屏滚动的拖动起止 y（参考 1680x1050；都在物品区可视范围内）
-PANEL_SCROLL_TOP = 219 / 1050
-PANEL_SCROLL_BOTTOM = 950 / 1050
+# ---- 背景参照 / 固定网格（1680x1050 参考像素，随窗口缩放）----
+# 白框外沿、列表可视区、4 列 x、8 个完整行 y、格高、行距；都不随滚动变化。
+PANEL_FRAME = (46 / 1680, 111 / 1050, 532 / 1680, 1028 / 1050)
+PANEL_VIEW = (141 / 1680, 170 / 1050, 486 / 1680, 965 / 1050)
+PANEL_COLS_FIXED = (178 / 1680, 267 / 1680, 357 / 1680, 446 / 1680)
+PANEL_ROWS_FIXED = (
+    224 / 1050, 316 / 1050, 407 / 1050, 498 / 1050,
+    590 / 1050, 681 / 1050, 772 / 1050, 864 / 1050,
+)
+# 32 个有效交点（8 行 x 4 列）；底部半行不纳入。
+PANEL_GRID_ROWS = tuple(
+    tuple((cx, cy) for cx in PANEL_COLS_FIXED) for cy in PANEL_ROWS_FIXED
+)
+# 面板出现判定：标题区/左侧固定边内的奶油底色（滚动条、滚动内容碰不到）。
+PANEL_PRESENT_POINTS = (
+    (300 / 1680, 130 / 1050),
+    (400 / 1680, 130 / 1050),
+    (300 / 1680, 150 / 1050),
+    (400 / 1680, 150 / 1050),
+    (52 / 1680, 300 / 1050),
+    (52 / 1680, 600 / 1050),
+    (52 / 1680, 900 / 1050),
+)
+PANEL_PRESENT_TOL = 8
+# 滚动：固定拖动 第 8 行(864) <-> 第 2 行(316)，第二列 x=267；松手后光标回第 2 行。
+PANEL_SCROLL_X = 267 / 1680
+PANEL_SCROLL_ROW2 = 316 / 1050
+PANEL_SCROLL_ROW8 = 864 / 1050
 
 _TEMPLATE_CACHE: dict[str, object] = {}
 _DIGIT_CACHE: dict[str, bytes] = {}
@@ -339,6 +369,23 @@ def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
         return []
 
 
+def _panel_present(rgb, w: int, h: int) -> bool:
+    """固定背景锚点是否全是面板奶油底色（确认食材面板已出现）。"""
+    try:
+        px = rgb.load()
+        for nx, ny in PANEL_PRESENT_POINTS:
+            x = min(w - 1, max(0, int(round(nx * w))))
+            y = min(h - 1, max(0, int(round(ny * h))))
+            r, g, b = px[x, y]
+            if (abs(r - 236) > PANEL_PRESENT_TOL
+                    or abs(g - 234) > PANEL_PRESENT_TOL
+                    or abs(b - 212) > PANEL_PRESENT_TOL):
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def _panel_cells(rgb, w: int, h: int):
     """识别面板里完整的食材格子，返回 [[(x, y), ...], ...]（按行、列排序）。"""
     try:
@@ -543,40 +590,20 @@ class CookingLayer:
             return rows[nr][nc]
 
     def panel_scroll_spec(self, direction: int):
-        """一屏滚动的拖动参数 (x, y0, y1)（归一化）；direction>0 向下滚。"""
+        """固定 6 行拖动参数 (x, y0, y1)；direction>0 向下滚（第8行 -> 第2行）。"""
         with self._lock:
             if not self.active or not self._panel or not self._panel_rows:
                 return None
-            rows = self._panel_rows
-            ys = [row[0][1] for row in rows if row]
-            if len(ys) < 2:
-                return None
-            diffs = sorted(b - a for a, b in zip(ys, ys[1:]) if b > a)
-            if not diffs:
-                return None
-            spacing = diffs[len(diffs) // 2]
-            page_rows = max(self._page_rows, len(rows), 1)
-            page = page_rows * spacing
             if direction > 0:
-                y0, y1 = PANEL_SCROLL_BOTTOM, PANEL_SCROLL_BOTTOM - page
-            else:
-                y0, y1 = PANEL_SCROLL_TOP, PANEL_SCROLL_TOP + page
-            y0 = max(0.05, min(0.95, y0))
-            y1 = max(0.05, min(0.95, y1))
-            xs = sorted(c[0] for c in rows[0])
-            x = ((xs[0] + xs[1]) / 2) if len(xs) >= 2 else xs[0]
-            return (x, y0, y1)
+                return (PANEL_SCROLL_X, PANEL_SCROLL_ROW8, PANEL_SCROLL_ROW2)
+            return (PANEL_SCROLL_X, PANEL_SCROLL_ROW2, PANEL_SCROLL_ROW8)
 
     def scroll_finished(self, now: float | None = None) -> None:
-        """一屏拖动结束后：重新识别格子；画面变化则光标回第一格，没变则保持。"""
+        """固定拖动结束后：不动网格，光标放在第 2 行第 2 列（与松手后的交点一致）。"""
         with self._lock:
             if not self.active or not self._panel:
                 return
-            self._panel_rows = []
-            self._panel_force_reset = False
-            self._panel_cand = None
-            self._panel_cells_at = (time.monotonic() if now is None else now) + 0.15
-            self._panel_cells_until = self._panel_cells_at + 1.5
+            self._panel_cursor = (1, 1)
 
     def _check_normal_layer(self) -> bool:
         """截图反馈：当前是否已是普通层（Esc 键帽 / Q C Enter / 背包任一命中）。"""
@@ -720,53 +747,29 @@ class CookingLayer:
             with self._lock:
                 self._panel_cells_at = None
             image = self._grab()
-            detected = None
+            ok = False
             if image is not None:
                 w, h = image.size
-                # 不再用固定采样点判“面板是否出现”（滚动条位置会命中采样点造成
-                # 漏判）；能识别到完整物品格子本身即说明面板存在。
-                rows_px = _panel_cells(image, w, h)
-                if rows_px:
-                    rows = [[(x / w, y / h) for (x, y) in row] for row in rows_px]
-                    detected = (rows, _panel_signature(image, w, h))
-            if detected is None:
+                # 只用固定背景锚点确认面板出现；不再逐格识别，鼠标目标来自固定的
+                # 8x4 交点网格（半行不纳入）。
+                ok = _panel_present(image, w, h)
+            if ok:
                 with self._lock:
-                    if now < self._panel_cells_until:
-                        self._panel_cells_at = now + PANEL_RETRY_INTERVAL
-                    else:
-                        self._panel = False
-                        self._panel_rows = []
-                        self._panel_cursor = (0, 0)
-                        self._panel_sig = b""
-                        self._panel_cand = None
-                return
-            rows, sig = detected
-            with self._lock:
-                # 稳定性校验：连续两次识别到的格子布局一致才接受缓存，过滤面板
-                # 打开/滚动动画中的半截画面；超时则接受当前这次（至少可用）。
-                if _same_layout(self._panel_cand, rows):
-                    accept = True
-                elif now >= self._panel_cells_until:
-                    accept = True
-                else:
-                    self._panel_cand = rows
-                    self._panel_cells_at = now + PANEL_RETRY_INTERVAL
-                    accept = False
-                if accept:
-                    force = self._panel_force_reset
-                    same = (not force) and bool(self._panel_sig) and sig == self._panel_sig
-                    self._panel_rows = rows
-                    self._page_rows = max(self._page_rows, len(rows))
-                    self._panel_sig = sig
-                    self._panel_cand = None
-                    if force or not same:
-                        self._panel_cursor = (0, 0)
-                    else:
-                        r, c = self._panel_cursor
-                        r = max(0, min(r, len(rows) - 1))
-                        c = max(0, min(c, max(0, len(rows[r]) - 1)))
-                        self._panel_cursor = (r, c)
+                    self._panel_rows = [list(row) for row in PANEL_GRID_ROWS]
+                    self._panel_cursor = (0, 0)
                     self._panel_force_reset = False
+                    self._panel_cand = None
+                    self._page_rows = 8
+            elif now >= self._panel_cells_until:
+                with self._lock:
+                    self._panel = False
+                    self._panel_rows = []
+                    self._panel_cursor = (0, 0)
+                    self._panel_sig = b""
+                    self._panel_cand = None
+            else:
+                with self._lock:
+                    self._panel_cells_at = now + PANEL_RETRY_INTERVAL
             return
         if active and qty_at is not None and now >= qty_at:
             with self._lock:

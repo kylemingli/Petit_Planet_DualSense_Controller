@@ -18,6 +18,8 @@ from .cooking_layer import (
     CLICK_FREE,
     CLICK_POWER,
     CLICK_SKILL,
+    PANEL_SCROLL_ROW2,
+    PANEL_SCROLL_X,
     CookingLayer,
 )
 from .engine import Command, ConfigStore, Engine, EngineConfig
@@ -973,6 +975,8 @@ class Daemon:
         if now >= sc["hold_until"]:
             self._cook_scroll = None
             self.cooking.scroll_finished(now)
+            # 无论向下/向上滚都回到第 2 行的固定交点；上滚时只回位不点击。
+            self._set_cursor_norm(PANEL_SCROLL_X, PANEL_SCROLL_ROW2)
             return True
         return False
 
