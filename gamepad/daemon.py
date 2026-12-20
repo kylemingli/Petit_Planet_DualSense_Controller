@@ -18,8 +18,7 @@ from .cooking_layer import (
     CLICK_FREE,
     CLICK_POWER,
     CLICK_SKILL,
-    PANEL_SCROLL_ROW2,
-    PANEL_SCROLL_X,
+    PANEL_DEFAULT_CURSOR,
     CookingLayer,
 )
 from .engine import Command, ConfigStore, Engine, EngineConfig
@@ -69,9 +68,7 @@ DIALOGUE_ALLOWED_ACTIONS = frozenset({
 # 烹饪层固定坐标点击：光标移到目标后等一帧再点，给游戏 UI 悬停注册时间。
 COOK_CLICK_DELAY = 0.05
 # 食材面板一屏滚动（模拟鼠标左键拖动）：按下后稍等 → 移动到终点 → 停住 → 松开。
-# 食材面板滚动（LB+↑/↓）：发鼠标滚轮，一格滚轮=一行，共 6 格（第8行<->第2行）。
-COOK_WHEEL_NOTCHES = 6
-COOK_WHEEL_INTERVAL = 0.10
+
 
 
 def _log_runtime_error(text: str) -> None:
@@ -332,7 +329,6 @@ class Daemon:
         self.cooking = CookingLayer()
         self._cook_b_latched = False
         self._cook_click_queue: list[tuple[float, float, float]] = []
-        self._cook_scroll: dict | None = None
         # 建造层短按 Esc 是否已退回普通层：延迟 1.5s 截图检查普通层 HUD 标志。
         self.build_check = BuildExitCheck()
         # 对话层内推左摇杆：静止→推动 的边沿触发一次识别（冷却 1s），用于发现
@@ -411,7 +407,6 @@ class Daemon:
         self._last_menu_at = 0.0
         self._cook_click_queue.clear()
         self._cook_b_latched = False
-        self._cook_scroll = None
 
     def _clear_input_state_locked(self) -> None:
         """在锁内统一释放输出并重置引擎、组合键和触控板状态。"""
@@ -933,45 +928,10 @@ class Daemon:
             top + int(round(ny * (bottom - top))),
         )
 
-    def _start_cook_scroll(self, direction: int, now: float) -> None:
-        """LB+↑/↓：在食材面板发 6 格鼠标滚轮（一格=一行）；direction>0 向下滚。"""
-        if self._cook_scroll is not None:
-            return
-        if self.cooking.panel_scroll_spec(direction) is None:
-            return
-        if foreground_game_client() is None:
-            return
-        self._cook_click_queue.clear()
-        # 滚轮作用于光标所在列表：先把光标放到列表内第 2 行固定交点。
-        self._set_cursor_norm(PANEL_SCROLL_X, PANEL_SCROLL_ROW2)
-        # 向下滚 = 滚轮向下；向上滚 = 滚轮向上。
-        self._cook_scroll = {
-            "direction": -1 if direction > 0 else 1,
-            "remaining": COOK_WHEEL_NOTCHES,
-            "next_at": now,
-        }
-
-    def _cancel_cook_scroll(self) -> None:
-        self._cook_scroll = None
-
-    def _advance_cook_scroll(self, now: float, tapped: set[str]) -> None:
-        """按 0.1s 间隔逐格发滚轮；6 格后把光标放回第 2 行固定交点。"""
-        sc = self._cook_scroll
-        if sc is None or now < sc["next_at"]:
-            return
-        tapped.add("wheel_up" if sc["direction"] > 0 else "wheel_down")
-        sc["remaining"] -= 1
-        if sc["remaining"] <= 0:
-            self._cook_scroll = None
-            self.cooking.scroll_finished(now)
-            self._set_cursor_norm(PANEL_SCROLL_X, PANEL_SCROLL_ROW2)
-        else:
-            sc["next_at"] = now + COOK_WHEEL_INTERVAL
-
     def _route_cooking_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
     ) -> tuple[set[str], set[str]]:
-        """烹饪顶层与食材面板：按键全部改为固定坐标点击 / 拖动，长按 B 发 Esc 退出。"""
+        """烹饪顶层与食材面板：按键全部改为固定坐标点击；十字键到边缘发滚轮；长按 B 发 Esc。"""
         out_tapped: set[str] = set()
         out_held: set[str] = set()
         if Button.EAST not in cmd.pressed:
@@ -983,10 +943,7 @@ class Daemon:
                 self._cook_b_latched = True
                 self.cooking.request_exit_check(now)
                 self._cook_click_queue.clear()
-                self._cancel_cook_scroll()
             out_held.add("phone")
-            return out_tapped, out_held
-        if self._cook_scroll is not None:
             return out_tapped, out_held
         if Button.SOUTH in cmd.just_pressed:
             # A = 鼠标左键单击：confirm_click 在 sink 里输出 mouse_left tap。
@@ -996,22 +953,20 @@ class Daemon:
             if Button.R1 in cmd.pressed and Button.DPAD_DOWN in cmd.just_pressed:
                 self.cooking.request_next_slot(now)
                 return out_tapped, out_held
-            if Button.L1 in cmd.pressed:
-                if Button.DPAD_UP in cmd.just_pressed or Button.DPAD_DOWN in cmd.just_pressed:
-                    direction = 1 if Button.DPAD_DOWN in cmd.just_pressed else -1
-                    self._start_cook_scroll(direction, now)
-                return out_tapped, out_held
-            if Button.R1 not in cmd.pressed:
+            if Button.R1 not in cmd.pressed and Button.L1 not in cmd.pressed:
                 # 一次只处理一个方向：十字键斜向抖动时不会一帧移动两格。
-                # 只把光标移到格子中心，不自动点击；点击交给 A（左键）手动完成。
+                # 在 32 个固定交点内移动光标（不点击）；第 8 行再按 ↓ / 第 1 行
+                # 再按 ↑ 时，光标停在边缘不动，发一格鼠标滚轮翻一行。
                 for btn, dx, dy in (
                     (Button.DPAD_UP, 0, -1), (Button.DPAD_DOWN, 0, 1),
                     (Button.DPAD_LEFT, -1, 0), (Button.DPAD_RIGHT, 1, 0),
                 ):
                     if btn in cmd.just_pressed:
-                        target = self.cooking.panel_move(dx, dy)
+                        target, wheel = self.cooking.panel_nav(dx, dy)
                         if target is not None:
                             self._set_cursor_norm(target[0], target[1])
+                        elif wheel:
+                            out_tapped.add("wheel_up" if wheel > 0 else "wheel_down")
                         break
             return out_tapped, out_held
         # ---- 烹饪顶层（菜品菜单）----
@@ -1314,6 +1269,9 @@ class Daemon:
             elif self.cooking.active:
                 # 烹饪层：全部自定义（固定坐标点击），长按 B = Esc 退出。
                 self._dialogue_stick_moving = False
+                if self.cooking.take_panel_cursor_reset():
+                    # 面板打开/切槽完成后，系统光标放到首行首格。
+                    self._set_cursor_norm(PANEL_DEFAULT_CURSOR[0], PANEL_DEFAULT_CURSOR[1])
                 tapped, held = self._route_cooking_input(cmd, tapped, held, now)
                 menu_click = False
             else:
@@ -1322,9 +1280,6 @@ class Daemon:
             dialogue_active = self.dialogue.active
             cooking_active = self.cooking.active
             if cooking_active:
-                # 食材面板滚动：逐格发鼠标滚轮（一格=一行，共 6 格）。
-                if self._cook_scroll is not None:
-                    self._advance_cook_scroll(now, tapped)
                 # 数量数字识别完成后，worker 交来 −/+ 目标；排进点击队列。
                 click = self.cooking.take_click()
                 if click is not None:
@@ -1343,7 +1298,6 @@ class Daemon:
                     tapped.add("confirm_click")
             else:
                 self._cook_click_queue.clear()
-                self._cook_scroll = None
             # 抑制 A 键附带的「确认点击」鼠标左键：游戏里左键=使用工具，
             # 拿着工具按 A 想跳跃/翻越，或在堆肥桶前按 A 配肥/收获肥料时，
             # 这个多余点击会被判成使用工具，把 F 交互挤掉。工具使用本身走

@@ -23,9 +23,9 @@
     8 行 x 4 列 = 32 个，底部半行不纳入。面板出现只用固定背景锚点确认；
     鼠标目标来自固定交点网格，不再逐格识别（不会因某格识别失败整格跳过）
   * 十字键：在 32 个固定交点内移动，只把光标移到交点（不点击）；点击由 A
-    手动完成；到边界光标保持
-  * LB+↑/↓：发鼠标滚轮，一格滚轮 = 一行，共 6 格（第 8 行 <-> 第 2 行）；
-    滚轮作用于列表，光标先放/最后回第 2 行交点 (267,316)，不点击
+    手动完成；打到第 8 行再按 ↓（或第 1 行再按 ↑）时，光标停在边缘不动，
+    同时发一格鼠标滚轮（下/上）让列表翻一行；左右到边界停
+  * 面板打开/切槽后默认光标在首行首格 (178,224)
   * RB+↓：切下一个食材槽（面板随之换成对应分类，光标回第一交点）；
     长按 B = Esc 关面板回顶层
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
@@ -147,10 +147,8 @@ PANEL_PRESENT_POINTS = (
     (52 / 1680, 900 / 1050),
 )
 PANEL_PRESENT_TOL = 8
-# 滚动：固定拖动 第 8 行(864) <-> 第 2 行(316)，第二列 x=267；松手后光标回第 2 行。
-PANEL_SCROLL_X = 267 / 1680
-PANEL_SCROLL_ROW2 = 316 / 1050
-PANEL_SCROLL_ROW8 = 864 / 1050
+# 面板默认光标：首行首格 (178,224)。
+PANEL_DEFAULT_CURSOR = PANEL_GRID_ROWS[0][0]
 
 _TEMPLATE_CACHE: dict[str, object] = {}
 _DIGIT_CACHE: dict[str, bytes] = {}
@@ -481,6 +479,8 @@ class CookingLayer:
         self._panel = False
         self._panel_rows: list[list[tuple[float, float]]] = []
         self._panel_cursor = (0, 0)
+        # 面板打开/切槽完成后，让 daemon 把系统光标放到首行首格一次。
+        self._panel_cursor_reset = False
         self._panel_sig = b""
         self._panel_force_reset = True
         self._panel_cells_at: float | None = None
@@ -526,6 +526,7 @@ class CookingLayer:
             self._panel = False
             self._panel_rows = []
             self._panel_cursor = (0, 0)
+            self._panel_cursor_reset = False
             self._panel_sig = b""
             self._panel_force_reset = True
             self._panel_cells_at = None
@@ -555,6 +556,7 @@ class CookingLayer:
             self._panel = False
             self._panel_rows = []
             self._panel_cursor = (0, 0)
+            self._panel_cursor_reset = False
             self._panel_sig = b""
             self._panel_cells_at = None
             self._panel_cand = None
@@ -567,18 +569,26 @@ class CookingLayer:
                 return
             self._slot_at = time.monotonic() if now is None else now
 
-    def panel_move(self, dx: int, dy: int) -> tuple[float, float] | None:
-        """十字键：在当前可见网格内移动一格并返回要点击的格子中心（归一化）。"""
+    def panel_nav(self, dx: int, dy: int):
+        """十字键导航：返回 (目标交点或 None, 滚轮方向)。
+
+        滚轮方向：0=只移动光标；+1=第 1 行再按 ↑（滚轮向上）；-1=第 8 行再按 ↓
+        （滚轮向下）。触发滚轮时 _panel_cursor 停在边缘不动。
+        """
         with self._lock:
             if not self.active or not self._panel or not self._panel_rows:
-                return None
+                return None, 0
             rows = self._panel_rows
             r, c = self._panel_cursor
             if r >= len(rows):
                 r, c = 0, 0
             if not rows[r]:
-                return None
+                return None, 0
             c = min(c, len(rows[r]) - 1)
+            if dy < 0 and r == 0:
+                return None, 1
+            if dy > 0 and r == len(rows) - 1:
+                return None, -1
             nr, nc = r, c
             if dy:
                 nr = max(0, min(len(rows) - 1, r + dy))
@@ -586,23 +596,13 @@ class CookingLayer:
             elif dx:
                 nc = max(0, min(len(rows[r]) - 1, c + dx))
             self._panel_cursor = (nr, nc)
-            return rows[nr][nc]
+            return rows[nr][nc], 0
 
-    def panel_scroll_spec(self, direction: int):
-        """面板就绪检查（返回固定交点参考）；滚动已改由 daemon 发滚轮。"""
+    def take_panel_cursor_reset(self) -> bool:
+        """面板打开/切槽完成后取走一次“把系统光标放首行首格”的信号。"""
         with self._lock:
-            if not self.active or not self._panel or not self._panel_rows:
-                return None
-            if direction > 0:
-                return (PANEL_SCROLL_X, PANEL_SCROLL_ROW8, PANEL_SCROLL_ROW2)
-            return (PANEL_SCROLL_X, PANEL_SCROLL_ROW2, PANEL_SCROLL_ROW8)
-
-    def scroll_finished(self, now: float | None = None) -> None:
-        """滚轮结束后：不动网格，光标放在第 2 行第 2 列（第 2 行固定交点）。"""
-        with self._lock:
-            if not self.active or not self._panel:
-                return
-            self._panel_cursor = (1, 1)
+            reset, self._panel_cursor_reset = self._panel_cursor_reset, False
+        return reset
 
     def _check_normal_layer(self) -> bool:
         """截图反馈：当前是否已是普通层（Esc 键帽 / Q C Enter / 背包任一命中）。"""
@@ -691,6 +691,7 @@ class CookingLayer:
                         self._panel = False
                         self._panel_rows = []
                         self._panel_cursor = (0, 0)
+                        self._panel_cursor_reset = False
                         self._panel_sig = b""
                         self._panel_force_reset = True
                         self._panel_cand = None
@@ -736,6 +737,7 @@ class CookingLayer:
                         self._panel = True
                         self._panel_rows = []
                         self._panel_cursor = (0, 0)
+                        self._panel_cursor_reset = False
                         self._panel_sig = b""
                         self._panel_force_reset = True
                         self._panel_cand = None
@@ -756,6 +758,7 @@ class CookingLayer:
                 with self._lock:
                     self._panel_rows = [list(row) for row in PANEL_GRID_ROWS]
                     self._panel_cursor = (0, 0)
+                    self._panel_cursor_reset = True
                     self._panel_force_reset = False
                     self._panel_cand = None
                     self._page_rows = 8
@@ -764,6 +767,7 @@ class CookingLayer:
                     self._panel = False
                     self._panel_rows = []
                     self._panel_cursor = (0, 0)
+                    self._panel_cursor_reset = False
                     self._panel_sig = b""
                     self._panel_cand = None
             else:
