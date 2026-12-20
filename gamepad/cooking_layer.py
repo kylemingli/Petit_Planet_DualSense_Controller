@@ -8,17 +8,22 @@
 - 进入后分类状态从「简单」开始。按键全部是固定坐标点击：
   * A = 鼠标左键单击（confirm_click）
   * RB + X = 按当前分类顺序点击下一个分类图标（不截图确认）
+  * RB + A = 点击“开始烹饪”（1500,981）
   * Y = 烹饪能力（整块可点，点文字中心）
   * LT = 左下角图标（只有图标可点，点图标中心）
-  * LB + ↑ = 熟练度等级的黑色圆形图标
-  * LB + → = 详情按钮（文字 + 箭头居中）
-  * → = 数量循环：先截图读黄色气泡里的数字（1~5）；下降阶段到 1 转上升，
-    上升阶段以「+ 按钮变灰」判断到最大后转回下降
+  * LB + ↑ = “置顶”灰色图钉（菜谱详情卡左上，625,170）
+  * LB + ← = 熟练度等级（671,311）
+  * LB + → = 详情按钮（740,545）
+  * RB + ↑/↓ = 海鲜选择槽 上一个/下一个（到首尾停，不循环）
+  * RB + ←/→ = 菜品数量 减少/增加 1 份（到 1/5 停，不循环；先截图读气泡数字）
+  * 默认 ↑/↓ = 菜谱栏滚轮：先把光标放到菜谱栏中心 (290,550)，再发一格滚轮；
+    菜谱不建固定网格，滚完用右摇杆移光标、A 点菜谱
   * 长按 B = Esc 退出保护：先保持烹饪层映射，0.15s 起每 0.1s 截图反馈是否已回
     普通层；识别到普通层特征（Esc / Q C Enter / 背包）才关闭烹饪层，否则保持
     （子层 Esc 退回烹饪顶层时映射不丢）。普通层长按 B 不受影响。
-- 食材面板子状态（顶层 RB+↓ 点击右侧下一个食材槽打开；面板不会自动关闭）：
-  * 右侧食材槽检测亮色圆环（2 个/3 个布局都支持），按 y 从上到下循环点击
+- 食材面板子状态（顶层 RB+↓ 点击右侧下一个食材槽打开；RB+A 开始烹饪或长按 B 会离开）：
+  * 右侧食材槽检测亮色圆环（2 个/3 个布局都支持），按 y 从上到下；RB+↓ 下一个、
+    RB+↑ 上一个，到首尾停
   * 背景参照固定：白框外沿、列表可视区、4 列 x、8 个完整行 y；有效交点 =
     8 行 x 4 列 = 32 个，底部半行不纳入。面板出现只用固定背景锚点确认；
     鼠标目标来自固定交点网格，不再逐格识别（不会因某格识别失败整格跳过）
@@ -32,8 +37,8 @@
   * RB+X：删除当前格子的食材——worker 定位徽章上的橙色减号后点击
   * LB+→：点击详情卡上的“详情 ▸”固定按钮 (714,470)；点完删除/详情后
     光标回当前图标中心
-  * RB+↓：切下一个食材槽（面板随之换成对应分类，光标回第一交点）；
-    长按 B = Esc 关面板回顶层
+  * RB+↓/↑：切下一个/上一个食材槽（面板随之换成对应分类，光标回第一交点；
+    到首尾停）；长按 B = Esc 关面板回顶层
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
 """
 from __future__ import annotations
@@ -85,6 +90,10 @@ CLICK_SKILL = (671 / 1680, 311 / 1050)
 CLICK_DETAIL = (740 / 1680, 545 / 1050)
 CLICK_MINUS = (988 / 1680, 985 / 1050)
 CLICK_PLUS = (1293 / 1680, 984 / 1050)
+# 菜谱详情卡左上角的“置顶”灰色图钉按钮（LB+↑）。
+CLICK_PIN = (625 / 1680, 170 / 1050)
+# 菜谱栏（左侧 3 列卡片）中心：↑/↓ 滚轮前先把光标放这里，滚轮才作用在菜谱栏。
+COOK_RECIPE_CURSOR = (290 / 1680, 550 / 1050)
 # “开始烹饪”按钮（右下角黄色按钮，固定位置；顶层和食材面板都有）。
 CLICK_START = (1500 / 1680, 981 / 1050)
 # 当前分类为第 0/1/2/3 个（简单/招牌/宴客/秘制）时，RB+X 要点的下一个图标。
@@ -525,8 +534,8 @@ class CookingLayer:
         self._confirm = 0
         self._category = 0
         self._qty_at: float | None = None
-        # 数量循环方向：down=从最大往 1 降；up=从 1 往最大升。
-        self._qty_phase = "down"
+        # 菜品数量方向：+1 增加 / -1 减少（到 1 或 5 停，不循环）。
+        self._qty_dir = 1
         self._click: tuple[float, float] | None = None
         # 长按 B（Esc）后的退出保护：保持烹饪层，定时截图反馈是否回到普通层。
         self._exit_next: float | None = None
@@ -547,7 +556,10 @@ class CookingLayer:
         # 稳定性校验用：上一次识别到的格子布局（连续两次一致才接受缓存）
         self._panel_cand = None
         self._slot_at: float | None = None
+        # 已选槽位（下一个要点的下标 = _slot_index；当前下标 = _slot_index-1）。
+        # _slot_dir: +1 下一个 / -1 上一个；到首尾停，不循环。
         self._slot_index = 0
+        self._slot_dir = 1
         self._page_rows = 0
         self._reported = ""
 
@@ -580,7 +592,7 @@ class CookingLayer:
             self._exit_until = 0.0
             self._category = 0
             self._qty_at = None
-            self._qty_phase = "down"
+            self._qty_dir = 1
             self._click = None
             self._panel = False
             self._panel_rows = []
@@ -654,10 +666,19 @@ class CookingLayer:
             self._exit_until = 0.0
 
     def request_next_slot(self, now: float | None = None) -> None:
-        """RB+↓：检测右侧食材槽并点击下一个（从简单入口一直循环）。"""
+        """RB+↓：检测右侧食材槽并点击下一个（到最后一个停，不循环）。"""
         with self._lock:
             if not self.active or self._slot_at is not None or self._panel_cells_at is not None:
                 return
+            self._slot_dir = 1
+            self._slot_at = time.monotonic() if now is None else now
+
+    def request_prev_slot(self, now: float | None = None) -> None:
+        """RB+↑：检测右侧食材槽并点击上一个（到第一个停，不循环）。"""
+        with self._lock:
+            if not self.active or self._slot_at is not None or self._panel_cells_at is not None:
+                return
+            self._slot_dir = -1
             self._slot_at = time.monotonic() if now is None else now
 
     def request_panel_minus(self, now: float | None = None) -> None:
@@ -749,8 +770,8 @@ class CookingLayer:
             self._category = (self._category + 1) % len(CATEGORY_TARGETS)
             return target
 
-    def request_quantity(self, now: float | None = None) -> None:
-        """→ 键触发的数量循环：延迟截图读数字，读到了由 daemon 取走点击目标。"""
+    def request_quantity(self, direction: int = 1, now: float | None = None) -> None:
+        """RB+←/→ 菜品数量：延迟截图读数字，减少/增加 1 份（到 1/5 停，不循环）。"""
         with self._lock:
             if not self.active:
                 return
@@ -758,6 +779,7 @@ class CookingLayer:
                 return
             if self._qty_at is not None:
                 return
+            self._qty_dir = 1 if direction >= 0 else -1
             self._qty_at = (time.monotonic() if now is None else now) + QTY_DELAY
 
     def take_click(self) -> tuple[float, float] | None:
@@ -805,7 +827,7 @@ class CookingLayer:
                         self._confirm = 0
                         self._category = 0
                         self._qty_at = None
-                        self._qty_phase = "down"
+                        self._qty_dir = 1
                         self._click = None
                         self._exit_next = None
                         self._exit_until = 0.0
@@ -848,26 +870,40 @@ class CookingLayer:
         if active and slot_at is not None and now >= slot_at:
             with self._lock:
                 self._slot_at = None
+                direction = self._slot_dir
             image = self._grab()
             if image is not None:
                 w, h = image.size
                 slots = _slot_centers(image, w, h)
                 if slots:
                     with self._lock:
-                        idx = self._slot_index % len(slots)
-                        self._slot_index += 1
-                        self._click = (slots[idx][0] / w, slots[idx][1] / h)
-                        self._panel = True
-                        self._panel_rows = []
-                        self._panel_cursor = (0, 0)
-                        self._panel_cursor_reset = False
-                        self._panel_minus_at = None
-                        self._panel_minus_click = None
-                        self._panel_sig = b""
-                        self._panel_force_reset = True
-                        self._panel_cand = None
-                        self._panel_cells_at = now + PANEL_OPEN_DELAY
-                        self._panel_cells_until = now + PANEL_OPEN_DELAY + PANEL_OPEN_TIMEOUT
+                        if direction > 0:
+                            idx = self._slot_index
+                            if idx >= len(slots):
+                                idx = -1
+                            else:
+                                self._slot_index = idx + 1
+                        else:
+                            current = self._slot_index - 1
+                            if current > 0:
+                                idx = current - 1
+                                self._slot_index = current
+                            else:
+                                idx = -1
+                        if idx >= 0:
+                            self._click = (slots[idx][0] / w, slots[idx][1] / h)
+                            self._panel = True
+                            self._panel_rows = []
+                            self._panel_cursor = (0, 0)
+                            self._panel_cursor_reset = False
+                            self._panel_minus_at = None
+                            self._panel_minus_click = None
+                            self._panel_sig = b""
+                            self._panel_force_reset = True
+                            self._panel_cand = None
+                            self._panel_cells_at = now + PANEL_OPEN_DELAY
+                            self._panel_cells_until = now + PANEL_OPEN_DELAY + PANEL_OPEN_TIMEOUT
+                        self._slot_dir = 1
             return
         if active and panel and cells_at is not None and now >= cells_at:
             with self._lock:
@@ -922,18 +958,11 @@ class CookingLayer:
             if result is not None:
                 number, at_max = result
                 with self._lock:
-                    if at_max:
-                        # 到最大份数：只有数 > 1 才点 −，切回下降。
-                        if number > 1:
-                            self._click = CLICK_MINUS
-                            self._qty_phase = "down"
-                    elif self._qty_phase == "up":
-                        self._click = CLICK_PLUS
+                    if self._qty_dir > 0:
+                        if not at_max:
+                            self._click = CLICK_PLUS
                     elif number > 1:
                         self._click = CLICK_MINUS
-                    else:
-                        self._click = CLICK_PLUS
-                        self._qty_phase = "up"
             return
 
     def _grab(self):

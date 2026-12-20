@@ -18,7 +18,9 @@ from .cooking_layer import (
     CLICK_FREE,
     CLICK_POWER,
     CLICK_SKILL,
+    CLICK_PIN,
     CLICK_START,
+    COOK_RECIPE_CURSOR,
     PANEL_DEFAULT_CURSOR,
     PANEL_DETAIL,
     CookingLayer,
@@ -1008,6 +1010,10 @@ class Daemon:
                 self._cancel_cook_restore()
                 self.cooking.request_next_slot(now)
                 return out_tapped, out_held
+            if Button.R1 in cmd.pressed and Button.DPAD_UP in cmd.just_pressed:
+                self._cancel_cook_restore()
+                self.cooking.request_prev_slot(now)
+                return out_tapped, out_held
             if Button.L1 in cmd.pressed:
                 if Button.DPAD_RIGHT in cmd.just_pressed:
                     # LB+→：点击详情卡上的“详情 ▸”固定按钮。
@@ -1048,16 +1054,32 @@ class Daemon:
             self._queue_cook_click(CLICK_POWER, now)
         if Button.R1 in cmd.pressed:
             if Button.DPAD_UP in cmd.just_pressed:
+                # RB+↑：上一个海鲜槽（到第一个停）。
+                self.cooking.request_prev_slot(now)
+            if Button.DPAD_DOWN in cmd.just_pressed:
+                # RB+↓：下一个海鲜槽（到最后一个停）。
+                self.cooking.request_next_slot(now)
+            if Button.DPAD_LEFT in cmd.just_pressed:
+                self.cooking.request_quantity(-1, now)
+            if Button.DPAD_RIGHT in cmd.just_pressed:
+                self.cooking.request_quantity(1, now)
+        if Button.L1 in cmd.pressed:
+            if Button.DPAD_UP in cmd.just_pressed:
+                # LB+↑：菜谱详情卡上的“置顶”图钉。
+                self._queue_cook_click(CLICK_PIN, now)
+            if Button.DPAD_LEFT in cmd.just_pressed:
+                # LB+←：熟练度等级。
                 self._queue_cook_click(CLICK_SKILL, now)
             if Button.DPAD_RIGHT in cmd.just_pressed:
+                # LB+→：详情。
                 self._queue_cook_click(CLICK_DETAIL, now)
-            if Button.DPAD_DOWN in cmd.just_pressed:
-                # RB+↓：点击右侧下一个食材槽，打开 / 切换左侧食材面板。
-                self.cooking.request_next_slot(now)
         if Button.L2 in cmd.just_pressed:
             self._queue_cook_click(CLICK_FREE, now)
-        if Button.DPAD_RIGHT in cmd.just_pressed and Button.R1 not in cmd.pressed:
-            self.cooking.request_quantity(now)
+        if (Button.R1 not in cmd.pressed and Button.L1 not in cmd.pressed
+                and (Button.DPAD_UP in cmd.just_pressed or Button.DPAD_DOWN in cmd.just_pressed)):
+            # 默认 ↑/↓：把光标放到菜谱栏中心再发一格滚轮；右摇杆仍可移动鼠标。
+            self._set_cursor_norm(COOK_RECIPE_CURSOR[0], COOK_RECIPE_CURSOR[1])
+            out_tapped.add("wheel_up" if Button.DPAD_UP in cmd.just_pressed else "wheel_down")
         return out_tapped, out_held
 
     def _route_menu_input(
