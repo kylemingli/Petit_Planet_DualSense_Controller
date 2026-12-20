@@ -17,6 +17,12 @@
   * 长按 B = Esc 退出保护：先保持烹饪层映射，0.15s 起每 0.1s 截图反馈是否已回
     普通层；识别到普通层特征（Esc / Q C Enter / 背包）才关闭烹饪层，否则保持
     （子层 Esc 退回烹饪顶层时映射不丢）。普通层长按 B 不受影响。
+- 食材面板子状态（顶层 RB+↓ 点击右侧下一个食材槽打开；面板不会自动关闭）：
+  * 右侧食材槽检测亮色圆环（2 个/3 个布局都支持），按 y 从上到下循环点击
+  * 十字键：在当前可见 4 列网格内移动一格并自动左键点击；到边界点当前格
+  * 左键拖动一屏（LB+↑/↓，停 0.5s 再松开），不同时点击；滚动后重新识别格子，
+    画面变化则光标放第一完整格，没变（已到底）则保持
+  * RB+↓：切下一个食材槽（面板随之换成对应分类）；长按 B = Esc 关面板回顶层
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
 """
 from __future__ import annotations
@@ -96,6 +102,31 @@ QTY_DELAY = 0.15
 EXIT_CHECK_DELAY = 0.15
 EXIT_CHECK_INTERVAL = 0.1
 EXIT_CHECK_TIMEOUT = 1.0
+
+# ---- 食材面板（烹饪顶层按 RB+↓ 点击右侧食材槽后左侧出现）----
+# 右侧食材槽：亮色圆环（2 个或 3 个槽，y 位置随数量不同，需检测）
+SLOT_REGION = (1490 / 1680, 330 / 1050, 1680 / 1680, 760 / 1050)
+# 左侧食材面板的奶油色底：多个固定采样点都应是面板底色（普通层/菜品菜单不满足）
+PANEL_CREAM_POINTS = (
+    (300 / 1680, 150 / 1050),
+    (300 / 1680, 170 / 1050),
+    (500 / 1680, 500 / 1050),
+    (300 / 1680, 990 / 1050),
+)
+PANEL_CREAM = (236, 234, 212)
+PANEL_CREAM_TOL = 22
+# 面板物品格子（4 列圆形图标）识别区域
+CELL_REGION = (125 / 1680, 180 / 1050, 490 / 1680, 1010 / 1050)
+CELL_SAT_MIN = 28
+CELL_BRIGHT_MIN = 60
+CELL_MIN_PX = 70
+CELL_MAX_PX = 92
+PANEL_OPEN_DELAY = 0.35
+PANEL_RETRY_INTERVAL = 0.15
+PANEL_OPEN_TIMEOUT = 1.2
+# 一屏滚动的拖动起止 y（参考 1680x1050；都在物品区可视范围内）
+PANEL_SCROLL_TOP = 219 / 1050
+PANEL_SCROLL_BOTTOM = 950 / 1050
 
 _TEMPLATE_CACHE: dict[str, object] = {}
 _DIGIT_CACHE: dict[str, bytes] = {}
@@ -242,6 +273,151 @@ def _read_quantity(rgb, w: int, h: int) -> tuple[int, bool] | None:
         return None
 
 
+def _components(on: bytearray, W: int, H: int):
+    """四连通域：返回 [(minx, miny, maxx, maxy, area), ...]。"""
+    seen = bytearray(W * H)
+    comps = []
+    for start in range(W * H):
+        if not on[start] or seen[start]:
+            continue
+        stack = [start]
+        seen[start] = 1
+        minx = maxx = start % W
+        miny = maxy = start // W
+        area = 0
+        while stack:
+            idx = stack.pop()
+            area += 1
+            x = idx % W
+            y = idx // W
+            if x < minx:
+                minx = x
+            if x > maxx:
+                maxx = x
+            if y < miny:
+                miny = y
+            if y > maxy:
+                maxy = y
+            if x + 1 < W and on[idx + 1] and not seen[idx + 1]:
+                seen[idx + 1] = 1
+                stack.append(idx + 1)
+            if x > 0 and on[idx - 1] and not seen[idx - 1]:
+                seen[idx - 1] = 1
+                stack.append(idx - 1)
+            if y + 1 < H and on[idx + W] and not seen[idx + W]:
+                seen[idx + W] = 1
+                stack.append(idx + W)
+            if y > 0 and on[idx - W] and not seen[idx - W]:
+                seen[idx - W] = 1
+                stack.append(idx - W)
+        comps.append((minx, miny, maxx, maxy, area))
+    return comps
+
+
+def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
+    """检测右侧食材槽圆心（2 个或 3 个），按 y 从上到下排序。"""
+    try:
+        sx, sy = w / 1680.0, h / 1050.0
+        x0 = int(round(SLOT_REGION[0] * w))
+        y0 = int(round(SLOT_REGION[1] * h))
+        x1 = int(round(SLOT_REGION[2] * w))
+        y1 = int(round(SLOT_REGION[3] * h))
+        W, H = x1 - x0, y1 - y0
+        if W <= 0 or H <= 0:
+            return []
+        on = bytearray(W * H)
+        px = rgb.load()
+        for yy in range(H):
+            row = yy * W
+            for xx in range(W):
+                r, g, b = px[x0 + xx, y0 + yy]
+                if r > 225 and g > 220 and b > 205:
+                    on[row + xx] = 1
+        out = []
+        for minx, miny, maxx, maxy, _area in _components(on, W, H):
+            bw, bh = maxx - minx + 1, maxy - miny + 1
+            if 76 * sx <= bw <= 120 * sx and 76 * sy <= bh <= 120 * sy:
+                out.append((x0 + (minx + maxx) // 2, y0 + (miny + maxy) // 2))
+        out.sort(key=lambda p: p[1])
+        return out
+    except Exception:
+        return []
+
+
+def _panel_present(rgb, w: int, h: int) -> bool:
+    """左侧食材面板是否出现：若干固定采样点都是奶油色面板底色。"""
+    try:
+        px = rgb.load()
+        for nx, ny in PANEL_CREAM_POINTS:
+            x = min(w - 1, max(0, int(nx * w)))
+            y = min(h - 1, max(0, int(ny * h)))
+            r, g, b = px[x, y]
+            if (abs(r - PANEL_CREAM[0]) > PANEL_CREAM_TOL
+                    or abs(g - PANEL_CREAM[1]) > PANEL_CREAM_TOL
+                    or abs(b - PANEL_CREAM[2]) > PANEL_CREAM_TOL):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _panel_cells(rgb, w: int, h: int):
+    """识别面板里完整的食材格子，返回 [[(x, y), ...], ...]（按行、列排序）。"""
+    try:
+        sx, sy = w / 1680.0, h / 1050.0
+        x0 = int(round(CELL_REGION[0] * w))
+        y0 = int(round(CELL_REGION[1] * h))
+        x1 = int(round(CELL_REGION[2] * w))
+        y1 = int(round(CELL_REGION[3] * h))
+        W, H = x1 - x0, y1 - y0
+        if W <= 0 or H <= 0:
+            return []
+        on = bytearray(W * H)
+        px = rgb.load()
+        for yy in range(H):
+            row = yy * W
+            for xx in range(W):
+                r, g, b = px[x0 + xx, y0 + yy]
+                if (max(r, g, b) - min(r, g, b)) > CELL_SAT_MIN and (r + g + b) / 3.0 > CELL_BRIGHT_MIN:
+                    on[row + xx] = 1
+        cells = []
+        for minx, miny, maxx, maxy, _area in _components(on, W, H):
+            bw, bh = maxx - minx + 1, maxy - miny + 1
+            if not (CELL_MIN_PX * sx <= bw <= CELL_MAX_PX * sx
+                    and CELL_MIN_PX * sy <= bh <= CELL_MAX_PX * sy):
+                continue
+            if abs(bw - bh) > 0.25 * max(bw, bh):
+                continue
+            cells.append((x0 + (minx + maxx) // 2, y0 + (miny + maxy) // 2))
+        cells.sort(key=lambda p: (p[1], p[0]))
+        rows: list[list[tuple[int, int]]] = []
+        for cell in cells:
+            if rows and cell[1] - rows[-1][0][1] <= 40 * sy:
+                rows[-1].append(cell)
+            else:
+                rows.append([cell])
+        for r in rows:
+            r.sort(key=lambda p: p[0])
+        return rows
+    except Exception:
+        return []
+
+
+def _panel_signature(rgb, w: int, h: int) -> bytes:
+    """物品区缩小后的画面签名，用于判断滚动后画面是否变化（不认物品图像）。"""
+    if Image is None:
+        return b""
+    try:
+        x0 = int(round(CELL_REGION[0] * w))
+        y0 = int(round(CELL_REGION[1] * h))
+        x1 = int(round(CELL_REGION[2] * w))
+        y1 = int(round(CELL_REGION[3] * h))
+        img = rgb.crop((x0, y0, x1, y1)).resize((32, 32), Image.BILINEAR)
+        return img.tobytes()
+    except Exception:
+        return b""
+
+
 class CookingLayer:
     """烹饪层状态机；worker 线程按需截图，不阻塞 120Hz 主循环。"""
 
@@ -261,11 +437,26 @@ class CookingLayer:
         # 长按 B（Esc）后的退出保护：保持烹饪层，定时截图反馈是否回到普通层。
         self._exit_next: float | None = None
         self._exit_until = 0.0
+        # 食材面板子状态（RB+↓ 打开）：格子缓存为归一化坐标的二维表
+        self._panel = False
+        self._panel_rows: list[list[tuple[float, float]]] = []
+        self._panel_cursor = (0, 0)
+        self._panel_sig = b""
+        self._panel_force_reset = True
+        self._panel_cells_at: float | None = None
+        self._panel_cells_until = 0.0
+        self._slot_at: float | None = None
+        self._slot_index = 0
+        self._page_rows = 0
         self._reported = ""
 
     @property
     def pending(self) -> bool:
         return self._pending_at is not None
+
+    @property
+    def panel(self) -> bool:
+        return self._panel
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)
@@ -290,6 +481,16 @@ class CookingLayer:
             self._qty_at = None
             self._qty_phase = "down"
             self._click = None
+            self._panel = False
+            self._panel_rows = []
+            self._panel_cursor = (0, 0)
+            self._panel_sig = b""
+            self._panel_force_reset = True
+            self._panel_cells_at = None
+            self._panel_cells_until = 0.0
+            self._slot_at = None
+            self._slot_index = 0
+            self._page_rows = 0
 
     def request_exit_check(self, now: float | None = None) -> None:
         """长按 B 发出 Esc 后：先保持烹饪层，定时截图反馈是否已回普通层。
@@ -307,6 +508,76 @@ class CookingLayer:
             self._exit_until = now + EXIT_CHECK_TIMEOUT
             self._qty_at = None
             self._click = None
+            # Esc 会关闭食材面板（回到烹饪顶层）；普通层特征由退出保护再判断。
+            self._panel = False
+            self._panel_rows = []
+            self._panel_cursor = (0, 0)
+            self._panel_sig = b""
+            self._panel_cells_at = None
+            self._slot_at = None
+
+    def request_next_slot(self, now: float | None = None) -> None:
+        """RB+↓：检测右侧食材槽并点击下一个（从简单入口一直循环）。"""
+        with self._lock:
+            if not self.active or self._slot_at is not None or self._panel_cells_at is not None:
+                return
+            self._slot_at = time.monotonic() if now is None else now
+
+    def panel_move(self, dx: int, dy: int) -> tuple[float, float] | None:
+        """十字键：在当前可见网格内移动一格并返回要点击的格子中心（归一化）。"""
+        with self._lock:
+            if not self.active or not self._panel or not self._panel_rows:
+                return None
+            rows = self._panel_rows
+            r, c = self._panel_cursor
+            if r >= len(rows):
+                r, c = 0, 0
+            if not rows[r]:
+                return None
+            c = min(c, len(rows[r]) - 1)
+            nr, nc = r, c
+            if dy:
+                nr = max(0, min(len(rows) - 1, r + dy))
+                nc = min(c, max(0, len(rows[nr]) - 1)) if rows[nr] else 0
+            elif dx:
+                nc = max(0, min(len(rows[r]) - 1, c + dx))
+            self._panel_cursor = (nr, nc)
+            return rows[nr][nc]
+
+    def panel_scroll_spec(self, direction: int):
+        """一屏滚动的拖动参数 (x, y0, y1)（归一化）；direction>0 向下滚。"""
+        with self._lock:
+            if not self.active or not self._panel or not self._panel_rows:
+                return None
+            rows = self._panel_rows
+            ys = [row[0][1] for row in rows if row]
+            if len(ys) < 2:
+                return None
+            diffs = sorted(b - a for a, b in zip(ys, ys[1:]) if b > a)
+            if not diffs:
+                return None
+            spacing = diffs[len(diffs) // 2]
+            page_rows = max(self._page_rows, len(rows), 1)
+            page = page_rows * spacing
+            if direction > 0:
+                y0, y1 = PANEL_SCROLL_BOTTOM, PANEL_SCROLL_BOTTOM - page
+            else:
+                y0, y1 = PANEL_SCROLL_TOP, PANEL_SCROLL_TOP + page
+            y0 = max(0.05, min(0.95, y0))
+            y1 = max(0.05, min(0.95, y1))
+            xs = sorted(c[0] for c in rows[0])
+            x = ((xs[0] + xs[1]) / 2) if len(xs) >= 2 else xs[0]
+            return (x, y0, y1)
+
+    def scroll_finished(self, now: float | None = None) -> None:
+        """一屏拖动结束后：重新识别格子；画面变化则光标回第一格，没变则保持。"""
+        with self._lock:
+            if not self.active or not self._panel:
+                return
+            self._panel_rows = []
+            self._panel_force_reset = False
+            self._panel_cells_at = (time.monotonic() if now is None else now) + 0.15
+            self._panel_cells_until = self._panel_cells_at + 1.5
 
     def _check_normal_layer(self) -> bool:
         """截图反馈：当前是否已是普通层（Esc 键帽 / Q C Enter / 背包任一命中）。"""
@@ -367,6 +638,9 @@ class CookingLayer:
             qty_at = self._qty_at
             exit_next = self._exit_next
             exit_until = self._exit_until
+            slot_at = self._slot_at
+            cells_at = self._panel_cells_at
+            panel = self._panel
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
@@ -389,6 +663,16 @@ class CookingLayer:
                         self._click = None
                         self._exit_next = None
                         self._exit_until = 0.0
+                        self._panel = False
+                        self._panel_rows = []
+                        self._panel_cursor = (0, 0)
+                        self._panel_sig = b""
+                        self._panel_force_reset = True
+                        self._panel_cells_at = None
+                        self._panel_cells_until = 0.0
+                        self._slot_at = None
+                        self._slot_index = 0
+                        self._page_rows = 0
                         self._reported = "cook_enter"
                 return
             if hits is not None:
@@ -410,6 +694,63 @@ class CookingLayer:
                     self._exit_next = None
                 else:
                     self._exit_next = now + EXIT_CHECK_INTERVAL
+            return
+        if active and slot_at is not None and now >= slot_at:
+            with self._lock:
+                self._slot_at = None
+            image = self._grab()
+            if image is not None:
+                w, h = image.size
+                slots = _slot_centers(image, w, h)
+                if slots:
+                    with self._lock:
+                        idx = self._slot_index % len(slots)
+                        self._slot_index += 1
+                        self._click = (slots[idx][0] / w, slots[idx][1] / h)
+                        self._panel = True
+                        self._panel_rows = []
+                        self._panel_cursor = (0, 0)
+                        self._panel_sig = b""
+                        self._panel_force_reset = True
+                        self._panel_cells_at = now + PANEL_OPEN_DELAY
+                        self._panel_cells_until = now + PANEL_OPEN_DELAY + PANEL_OPEN_TIMEOUT
+            return
+        if active and panel and cells_at is not None and now >= cells_at:
+            with self._lock:
+                self._panel_cells_at = None
+            image = self._grab()
+            ok = False
+            if image is not None:
+                w, h = image.size
+                if _panel_present(image, w, h):
+                    rows_px = _panel_cells(image, w, h)
+                    if rows_px:
+                        rows = [[(x / w, y / h) for (x, y) in row] for row in rows_px]
+                        sig = _panel_signature(image, w, h)
+                        with self._lock:
+                            force = self._panel_force_reset
+                            same = (not force) and bool(self._panel_sig) and sig == self._panel_sig
+                            self._panel_rows = rows
+                            self._page_rows = max(self._page_rows, len(rows))
+                            self._panel_sig = sig
+                            if force or not same:
+                                self._panel_cursor = (0, 0)
+                            else:
+                                r, c = self._panel_cursor
+                                r = max(0, min(r, len(rows) - 1))
+                                c = max(0, min(c, max(0, len(rows[r]) - 1)))
+                                self._panel_cursor = (r, c)
+                            self._panel_force_reset = False
+                        ok = True
+            if not ok:
+                with self._lock:
+                    if now < self._panel_cells_until:
+                        self._panel_cells_at = now + PANEL_RETRY_INTERVAL
+                    else:
+                        self._panel = False
+                        self._panel_rows = []
+                        self._panel_cursor = (0, 0)
+                        self._panel_sig = b""
             return
         if active and qty_at is not None and now >= qty_at:
             with self._lock:
