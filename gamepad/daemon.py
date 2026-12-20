@@ -19,6 +19,7 @@ from .cooking_layer import (
     CLICK_POWER,
     CLICK_SKILL,
     PANEL_DEFAULT_CURSOR,
+    PANEL_DETAIL,
     CookingLayer,
 )
 from .engine import Command, ConfigStore, Engine, EngineConfig
@@ -67,8 +68,8 @@ DIALOGUE_ALLOWED_ACTIONS = frozenset({
 })
 # 烹饪层固定坐标点击：光标移到目标后等一帧再点，给游戏 UI 悬停注册时间。
 COOK_CLICK_DELAY = 0.05
-# 食材面板一屏滚动（模拟鼠标左键拖动）：按下后稍等 → 移动到终点 → 停住 → 松开。
-
+# 食材面板点完“减号/详情”这类偏移目标后，把光标放回图标中心前等一会。
+COOK_RESTORE_DELAY = 0.12
 
 
 def _log_runtime_error(text: str) -> None:
@@ -329,6 +330,9 @@ class Daemon:
         self.cooking = CookingLayer()
         self._cook_b_latched = False
         self._cook_click_queue: list[tuple[float, float, float]] = []
+        # 食材面板点击减号/详情后：把系统光标放回原图标中心（归一化坐标）。
+        self._cook_restore_pos: tuple[float, float] | None = None
+        self._cook_restore_at: float | None = None
         # 建造层短按 Esc 是否已退回普通层：延迟 1.5s 截图检查普通层 HUD 标志。
         self.build_check = BuildExitCheck()
         # 对话层内推左摇杆：静止→推动 的边沿触发一次识别（冷却 1s），用于发现
@@ -407,6 +411,8 @@ class Daemon:
         self._last_menu_at = 0.0
         self._cook_click_queue.clear()
         self._cook_b_latched = False
+        self._cook_restore_pos = None
+        self._cook_restore_at = None
 
     def _clear_input_state_locked(self) -> None:
         """在锁内统一释放输出并重置引擎、组合键和触控板状态。"""
@@ -928,6 +934,18 @@ class Daemon:
             top + int(round(ny * (bottom - top))),
         )
 
+    def _cancel_cook_restore(self) -> None:
+        self._cook_restore_pos = None
+        self._cook_restore_at = None
+
+    def _schedule_cook_restore(self, now: float) -> None:
+        """点击减号/详情后，等点击生效再把光标放回当前图标中心。"""
+        point = self.cooking.panel_cursor_point()
+        if point is None:
+            return
+        self._cook_restore_pos = point
+        self._cook_restore_at = now + COOK_CLICK_DELAY + COOK_RESTORE_DELAY
+
     def _route_cooking_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
     ) -> tuple[set[str], set[str]]:
@@ -943,6 +961,7 @@ class Daemon:
                 self._cook_b_latched = True
                 self.cooking.request_exit_check(now)
                 self._cook_click_queue.clear()
+                self._cancel_cook_restore()
             out_held.add("phone")
             return out_tapped, out_held
         if Button.SOUTH in cmd.just_pressed:
@@ -950,8 +969,21 @@ class Daemon:
             out_tapped.add("confirm_click")
         if self.cooking.panel:
             # ---- 食材面板子状态 ----
+            if Button.R1 in cmd.pressed and Button.NORTH in cmd.just_pressed:
+                # RB+Y：删除当前格子的食材（worker 定位徽章上的橙色减号后点击）。
+                self._cancel_cook_restore()
+                self.cooking.request_panel_minus(now)
+                return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.DPAD_DOWN in cmd.just_pressed:
+                self._cancel_cook_restore()
                 self.cooking.request_next_slot(now)
+                return out_tapped, out_held
+            if Button.L1 in cmd.pressed:
+                if Button.DPAD_RIGHT in cmd.just_pressed:
+                    # LB+→：点击详情卡上的“详情 ▸”固定按钮。
+                    self._cancel_cook_restore()
+                    self._queue_cook_click(PANEL_DETAIL, now)
+                    self._schedule_cook_restore(now)
                 return out_tapped, out_held
             if Button.R1 not in cmd.pressed and Button.L1 not in cmd.pressed:
                 # 一次只处理一个方向：十字键斜向抖动时不会一帧移动两格。
@@ -962,6 +994,7 @@ class Daemon:
                     (Button.DPAD_LEFT, -1, 0), (Button.DPAD_RIGHT, 1, 0),
                 ):
                     if btn in cmd.just_pressed:
+                        self._cancel_cook_restore()
                         target, wheel = self.cooking.panel_nav(dx, dy)
                         if target is not None:
                             self._set_cursor_norm(target[0], target[1])
@@ -1284,6 +1317,10 @@ class Daemon:
                 click = self.cooking.take_click()
                 if click is not None:
                     self._queue_cook_click(click, now)
+                minus = self.cooking.take_panel_minus_click()
+                if minus is not None:
+                    self._queue_cook_click(minus, now)
+                    self._schedule_cook_restore(now)
                 # 到点的固定坐标点击：重新落一次光标再注入确认点击。每帧只发一次，
                 # 避免多个点击挤在同一帧时被合并成一个（看起来像跳格）。
                 if self._cook_click_queue and self._cook_click_queue[0][0] <= now:
@@ -1296,8 +1333,14 @@ class Daemon:
                             top + int(round(ny * (bottom - top))),
                         )
                     tapped.add("confirm_click")
+                # 点完减号/详情后，把系统光标放回图标中心。
+                if (self._cook_restore_pos is not None and self._cook_restore_at is not None
+                        and not self._cook_click_queue and now >= self._cook_restore_at):
+                    self._set_cursor_norm(self._cook_restore_pos[0], self._cook_restore_pos[1])
+                    self._cancel_cook_restore()
             else:
                 self._cook_click_queue.clear()
+                self._cancel_cook_restore()
             # 抑制 A 键附带的「确认点击」鼠标左键：游戏里左键=使用工具，
             # 拿着工具按 A 想跳跃/翻越，或在堆肥桶前按 A 配肥/收获肥料时，
             # 这个多余点击会被判成使用工具，把 F 交互挤掉。工具使用本身走

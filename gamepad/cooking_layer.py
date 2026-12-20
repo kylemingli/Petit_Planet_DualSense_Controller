@@ -26,6 +26,10 @@
     手动完成；打到第 8 行再按 ↓（或第 1 行再按 ↑）时，光标停在边缘不动，
     同时发一格鼠标滚轮（下/上）让列表翻一行；左右到边界停
   * 面板打开/切槽后默认光标在首行首格 (178,224)
+  * A：在图标中心左键点击（选中/增加食材）
+  * RB+Y：删除当前格子的食材——worker 定位徽章上的橙色减号后点击
+  * LB+→：点击详情卡上的“详情 ▸”固定按钮 (714,470)；点完这两个按钮后
+    光标回当前图标中心
   * RB+↓：切下一个食材槽（面板随之换成对应分类，光标回第一交点）；
     长按 B = Esc 关面板回顶层
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
@@ -149,6 +153,8 @@ PANEL_PRESENT_POINTS = (
 PANEL_PRESENT_TOL = 8
 # 面板默认光标：首行首格 (178,224)。
 PANEL_DEFAULT_CURSOR = PANEL_GRID_ROWS[0][0]
+# 食材面板详情卡“详情 ▸”按钮的固定中心（LB+→）。
+PANEL_DETAIL = (714 / 1680, 470 / 1050)
 
 _TEMPLATE_CACHE: dict[str, object] = {}
 _DIGIT_CACHE: dict[str, bytes] = {}
@@ -383,6 +389,52 @@ def _panel_present(rgb, w: int, h: int) -> bool:
         return False
 
 
+def _panel_minus_center(rgb, cell, w: int, h: int):
+    """在格子顶部找已选徽章的橙色减号药丸，返回其中心（归一化）；没找到 None。
+
+    cell 是该格子的固定交点（归一化）。减号药丸随数量位数会左右变，所以不写死
+    偏移，直接按橙色连通域找（药丸约 28x25；橙色鱼在下面，不进入顶部区域）。
+    """
+    try:
+        cx = cell[0] * w
+        cy = cell[1] * h
+        sx, sy = w / 1680.0, h / 1050.0
+        x0 = max(0, int(round(cx - 70 * sx)))
+        x1 = min(w, int(round(cx + 80 * sx)))
+        y0 = max(0, int(round(cy - 60 * sy)))
+        y1 = min(h, int(round(cy - 5 * sy)))
+        W, H = x1 - x0, y1 - y0
+        if W <= 0 or H <= 0:
+            return None
+        on = bytearray(W * H)
+        px = rgb.load()
+        for yy in range(H):
+            row = yy * W
+            for xx in range(W):
+                r, g, b = px[x0 + xx, y0 + yy]
+                if r > 195 and 70 < g < 185 and b < 130:
+                    on[row + xx] = 1
+        best = None
+        for minx, miny, maxx, maxy, area in _components(on, W, H):
+            bw, bh = maxx - minx + 1, maxy - miny + 1
+            if not (18 * sx <= bw <= 45 * sx and 15 * sy <= bh <= 40 * sy):
+                continue
+            if area < 150 * sx * sy:
+                continue
+            ox = x0 + (minx + maxx) // 2
+            oy = y0 + (miny + maxy) // 2
+            # 减号在格子中心上方；取最靠上的那个（徽章在图标上面）。
+            if oy >= cy - 10 * sy:
+                continue
+            if best is None or oy < best[0]:
+                best = (oy, ox)
+        if best is None:
+            return None
+        return (best[1] / w, best[0] / h)
+    except Exception:
+        return None
+
+
 def _panel_cells(rgb, w: int, h: int):
     """识别面板里完整的食材格子，返回 [[(x, y), ...], ...]（按行、列排序）。"""
     try:
@@ -481,6 +533,9 @@ class CookingLayer:
         self._panel_cursor = (0, 0)
         # 面板打开/切槽完成后，让 daemon 把系统光标放到首行首格一次。
         self._panel_cursor_reset = False
+        # RB+Y 删除食材：worker 定位当前格子徽章的橙色减号，返回其点击坐标。
+        self._panel_minus_at: float | None = None
+        self._panel_minus_click: tuple[float, float] | None = None
         self._panel_sig = b""
         self._panel_force_reset = True
         self._panel_cells_at: float | None = None
@@ -527,6 +582,8 @@ class CookingLayer:
             self._panel_rows = []
             self._panel_cursor = (0, 0)
             self._panel_cursor_reset = False
+            self._panel_minus_at = None
+            self._panel_minus_click = None
             self._panel_sig = b""
             self._panel_force_reset = True
             self._panel_cells_at = None
@@ -557,6 +614,8 @@ class CookingLayer:
             self._panel_rows = []
             self._panel_cursor = (0, 0)
             self._panel_cursor_reset = False
+            self._panel_minus_at = None
+            self._panel_minus_click = None
             self._panel_sig = b""
             self._panel_cells_at = None
             self._panel_cand = None
@@ -568,6 +627,35 @@ class CookingLayer:
             if not self.active or self._slot_at is not None or self._panel_cells_at is not None:
                 return
             self._slot_at = time.monotonic() if now is None else now
+
+    def request_panel_minus(self, now: float | None = None) -> None:
+        """RB+Y：定位当前格子徽章上的橙色减号并点击（删除该食材）。"""
+        with self._lock:
+            if not self.active or not self._panel or not self._panel_rows:
+                return
+            if self._panel_minus_at is not None or self._panel_minus_click is not None:
+                return
+            self._panel_minus_at = time.monotonic() if now is None else now
+
+    def take_panel_minus_click(self) -> tuple[float, float] | None:
+        with self._lock:
+            click, self._panel_minus_click = self._panel_minus_click, None
+        return click
+
+    def panel_cursor_point(self) -> tuple[float, float] | None:
+        """当前光标所在的固定交点（归一化）；面板未就绪返回 None。"""
+        with self._lock:
+            if not self._active_panel_locked():
+                return None
+            r, c = self._panel_cursor
+            rows = self._panel_rows
+            if r >= len(rows) or not rows[r]:
+                return None
+            c = min(c, len(rows[r]) - 1)
+            return rows[r][c]
+
+    def _active_panel_locked(self) -> bool:
+        return bool(self.active and self._panel and self._panel_rows)
 
     def panel_nav(self, dx: int, dy: int):
         """十字键导航：返回 (目标交点或 None, 滚轮方向)。
@@ -666,6 +754,7 @@ class CookingLayer:
             slot_at = self._slot_at
             cells_at = self._panel_cells_at
             panel = self._panel
+            minus_at = self._panel_minus_at
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
@@ -692,6 +781,8 @@ class CookingLayer:
                         self._panel_rows = []
                         self._panel_cursor = (0, 0)
                         self._panel_cursor_reset = False
+                        self._panel_minus_at = None
+                        self._panel_minus_click = None
                         self._panel_sig = b""
                         self._panel_force_reset = True
                         self._panel_cand = None
@@ -738,6 +829,8 @@ class CookingLayer:
                         self._panel_rows = []
                         self._panel_cursor = (0, 0)
                         self._panel_cursor_reset = False
+                        self._panel_minus_at = None
+                        self._panel_minus_click = None
                         self._panel_sig = b""
                         self._panel_force_reset = True
                         self._panel_cand = None
@@ -768,11 +861,27 @@ class CookingLayer:
                     self._panel_rows = []
                     self._panel_cursor = (0, 0)
                     self._panel_cursor_reset = False
+                    self._panel_minus_at = None
+                    self._panel_minus_click = None
                     self._panel_sig = b""
                     self._panel_cand = None
             else:
                 with self._lock:
                     self._panel_cells_at = now + PANEL_RETRY_INTERVAL
+            return
+        if active and minus_at is not None and now >= minus_at:
+            with self._lock:
+                self._panel_minus_at = None
+                rows = self._panel_rows
+                r, c = self._panel_cursor
+            image = self._grab()
+            if image is not None and rows and r < len(rows) and rows[r]:
+                w, h = image.size
+                c = min(c, len(rows[r]) - 1)
+                target = _panel_minus_center(image, rows[r][c], w, h)
+                if target is not None:
+                    with self._lock:
+                        self._panel_minus_click = target
             return
         if active and qty_at is not None and now >= qty_at:
             with self._lock:
