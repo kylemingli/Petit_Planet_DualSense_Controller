@@ -34,12 +34,23 @@
   * A：在图标中心左键点击（选中/增加食材）
   * RB+A：点击右下角“开始烹饪”固定按钮 (1500,981)；点完退出面板回烹饪
     顶层，光标回点击前位置（避免下一次 A 再点到“开始烹饪”）
-  * RB+X：删除当前格子的食材——worker 定位徽章上的橙色减号后点击
+  * RB+X：当前格子食材减 1——worker 定位徽章上的橙色减号后点击
   * LB+→：点击详情卡上的“详情 ▸”固定按钮 (714,470)；点完删除/详情后
     光标回当前图标中心
   * RB+↓/↑：切下一个/上一个食材槽（面板随之换成对应分类，光标回第一交点；
     到首尾停）；长按 B = Esc 关面板回顶层
-- 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
+- 自由烹饪子页（LT 切；普通烹饪键位完全不变）：
+  * 子页特征：左侧分类栏；LT 进入后 worker 用面板锚点确认并置 _free
+  * 左侧 8x4 同普通食材面板：十字键 + 边缘滚轮；长按仅自由烹饪的边缘滚轮
+    连发（0.4s 首延、0.12s 重复）
+  * A = 当前槽 +1；RB+X = 当前槽 −1（点橙色减号）；LB+→ = 详情；
+    RB+A = 开始烹饪；RT = 按住鼠标左键（整个烹饪层）
+  * LB+↑/↓ = 左分类栏 上/下（选中自动单击；到首尾停；切换后网格光标回第一格）
+  * RB+↑/↓ = 食材槽 上/下（3 槽；到首尾停）
+  * RB+← = 厨具 4 个固定坐标循环（呼出/当前→煮锅→烤箱→榨汁机→呼出；
+    不检测黄勾/弹窗）；RB+→ / LB+← 空
+  * 自由烹饪没有菜品数量；LT = 退出自由烹饪
+- 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入；RT 按住左键整个烹饪层有效。
 """
 from __future__ import annotations
 
@@ -103,6 +114,20 @@ CATEGORY_TARGETS = (
     (513 / 1680, 67 / 1050),   # 宴客 -> 秘制
     (105 / 1680, 70 / 1050),   # 秘制 -> 简单
 )
+# 自由烹饪左分类栏 8 个分类图标（从上到下；LB+↑/↓ 自动单击）。
+FREE_CATEGORY_TARGETS = tuple(
+    (83 / 1680, y / 1050) for y in (236, 320, 407, 491, 575, 658, 751, 832)
+)
+# 自由烹饪厨具 4 个固定坐标循环：呼出/当前 -> 煮锅 -> 烤箱 -> 榨汁机 -> 呼出。
+FREE_APPLIANCE_TARGETS = (
+    (1083 / 1680, 957 / 1050),
+    (1007 / 1680, 827 / 1050),
+    (1123 / 1680, 827 / 1050),
+    (1318 / 1680, 827 / 1050),
+)
+# 按 LT 切自由烹饪后，等界面出现再确认左侧分类栏/面板。
+FREE_OPEN_DELAY = 0.35
+FREE_OPEN_TIMEOUT = 1.2
 
 # 数量气泡搜索区域（黄色气泡；x 随滑块移动，y 固定）
 BUBBLE_BOX = (990 / 1680, 916 / 1050, 1290 / 1680, 960 / 1050)
@@ -561,6 +586,13 @@ class CookingLayer:
         self._slot_index = 0
         self._slot_dir = 1
         self._page_rows = 0
+        # 自由烹饪子页（LT 切换）：左侧分类栏/食材面板 + 3 槽 + 厨具。
+        self._free = False
+        self._free_category = 0
+        self._free_appliance = 0
+        self._free_check_at: float | None = None
+        self._free_check_enter = True
+        self._free_check_until = 0.0
         self._reported = ""
 
     @property
@@ -570,6 +602,44 @@ class CookingLayer:
     @property
     def panel(self) -> bool:
         return self._panel
+
+    @property
+    def free(self) -> bool:
+        return self._free
+
+    def request_free(self, now: float | None = None) -> None:
+        """LT：切进/切出自由烹饪；等左侧分类栏出现/消失后再确认。"""
+        with self._lock:
+            if not self.active:
+                return
+            now2 = time.monotonic() if now is None else now
+            if self._free_check_at is not None:
+                return
+            self._free_check_enter = not self._free
+            self._free_check_at = now2 + FREE_OPEN_DELAY
+            self._free_check_until = now2 + FREE_OPEN_TIMEOUT
+
+    def free_category_step(self, delta: int) -> tuple[float, float] | None:
+        """LB+↑/↓：自由烹饪左分类栏上/下一个；到首尾停；切换后网格光标回第一格。"""
+        with self._lock:
+            if not self.active or not self._free:
+                return None
+            idx = self._free_category + (1 if delta > 0 else -1)
+            if idx < 0 or idx >= len(FREE_CATEGORY_TARGETS):
+                return None
+            self._free_category = idx
+            if self._panel_rows:
+                self._panel_cursor = (0, 0)
+            return FREE_CATEGORY_TARGETS[idx]
+
+    def free_appliance_step(self) -> tuple[float, float] | None:
+        """RB+←：自由烹饪厨具 4 个固定坐标循环（不检测黄勾/弹窗）。"""
+        with self._lock:
+            if not self.active or not self._free:
+                return None
+            idx = self._free_appliance % len(FREE_APPLIANCE_TARGETS)
+            self._free_appliance = (idx + 1) % len(FREE_APPLIANCE_TARGETS)
+            return FREE_APPLIANCE_TARGETS[idx]
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)
@@ -608,6 +678,12 @@ class CookingLayer:
             self._slot_at = None
             self._slot_index = 0
             self._page_rows = 0
+            self._free = False
+            self._free_category = 0
+            self._free_appliance = 0
+            self._free_check_at = None
+            self._free_check_enter = True
+            self._free_check_until = 0.0
 
     def request_exit_check(self, now: float | None = None) -> None:
         """长按 B 发出 Esc 后：先保持烹饪层，定时截图反馈是否已回普通层。
@@ -636,16 +712,20 @@ class CookingLayer:
             self._panel_cells_at = None
             self._panel_cand = None
             self._slot_at = None
+            self._free = False
+            self._free_check_at = None
 
     def leave_panel(self) -> None:
-        """RB+A 点“开始烹饪”后：立刻退出食材面板子状态，回烹饪顶层。
+        """RB+A 点“开始烹饪”后：立刻退出食材面板/自由烹饪，回烹饪顶层。
 
         游戏的烹饪过程结束、再回烹饪主界面是游戏设定；程序这边从点击开始就
         回到顶层映射，期间继续屏蔽 F 的层检测。
         """
         with self._lock:
-            if not self._panel:
+            if not self._panel and not self._free:
                 return
+            self._free = False
+            self._free_check_at = None
             self._panel = False
             self._panel_rows = []
             self._panel_cursor = (0, 0)
@@ -809,6 +889,9 @@ class CookingLayer:
             cells_at = self._panel_cells_at
             panel = self._panel
             minus_at = self._panel_minus_at
+            free_check_at = self._free_check_at
+            free_check_enter = self._free_check_enter
+            free_check_until = self._free_check_until
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
@@ -845,6 +928,12 @@ class CookingLayer:
                         self._slot_at = None
                         self._slot_index = 0
                         self._page_rows = 0
+                        self._free = False
+                        self._free_category = 0
+                        self._free_appliance = 0
+                        self._free_check_at = None
+                        self._free_check_enter = True
+                        self._free_check_until = 0.0
                         self._reported = "cook_enter"
                 return
             if hits is not None:
@@ -866,6 +955,45 @@ class CookingLayer:
                     self._exit_next = None
                 else:
                     self._exit_next = now + EXIT_CHECK_INTERVAL
+            return
+        if active and free_check_at is not None and now >= free_check_at:
+            with self._lock:
+                self._free_check_at = None
+            image = self._grab()
+            present = False
+            if image is not None:
+                w, h = image.size
+                present = _panel_present(image, w, h)
+            if free_check_enter:
+                if present:
+                    with self._lock:
+                        self._free = True
+                        self._panel = True
+                        self._panel_rows = [list(row) for row in PANEL_GRID_ROWS]
+                        self._panel_cursor = (0, 0)
+                        self._panel_cursor_reset = True
+                        self._panel_force_reset = False
+                        self._panel_cand = None
+                        self._page_rows = 8
+                        self._free_category = 0
+                        self._free_appliance = 0
+                        self._free_check_at = None
+                elif now < free_check_until:
+                    with self._lock:
+                        self._free_check_at = now + 0.1
+            elif not present:
+                with self._lock:
+                    self._free = False
+                    self._panel = False
+                    self._panel_rows = []
+                    self._panel_cursor = (0, 0)
+                    self._panel_cursor_reset = False
+                    self._panel_sig = b""
+                    self._panel_cand = None
+                    self._free_check_at = None
+            elif now < free_check_until:
+                with self._lock:
+                    self._free_check_at = now + 0.1
             return
         if active and slot_at is not None and now >= slot_at:
             with self._lock:
@@ -926,6 +1054,7 @@ class CookingLayer:
             elif now >= self._panel_cells_until:
                 with self._lock:
                     self._panel = False
+                    self._free = False
                     self._panel_rows = []
                     self._panel_cursor = (0, 0)
                     self._panel_cursor_reset = False

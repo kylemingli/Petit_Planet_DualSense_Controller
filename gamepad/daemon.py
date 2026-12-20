@@ -73,6 +73,9 @@ DIALOGUE_ALLOWED_ACTIONS = frozenset({
 COOK_CLICK_DELAY = 0.05
 # 食材面板点完“减号/详情”这类偏移目标后，把光标放回图标中心前等一会。
 COOK_RESTORE_DELAY = 0.12
+# 自由烹饪 8x4 边缘滚轮长按连发：按住 0.4s 后每 0.12s 发一格。
+FREE_HOLD_DELAY = 0.4
+FREE_HOLD_INTERVAL = 0.12
 
 
 def _log_runtime_error(text: str) -> None:
@@ -336,6 +339,10 @@ class Daemon:
         # 食材面板点击减号/详情后：把系统光标放回原图标中心（归一化坐标）。
         self._cook_restore_pos: tuple[float, float] | None = None
         self._cook_restore_at: float | None = None
+        # 自由烹饪边缘滚轮长按连发状态（0=无；+1 上边缘 / -1 下边缘）。
+        self._free_edge_dir = 0
+        self._free_edge_at = 0.0
+        self._free_edge_next = 0.0
         # 建造层短按 Esc 是否已退回普通层：延迟 1.5s 截图检查普通层 HUD 标志。
         self.build_check = BuildExitCheck()
         # 对话层内推左摇杆：静止→推动 的边沿触发一次识别（冷却 1s），用于发现
@@ -416,6 +423,9 @@ class Daemon:
         self._cook_b_latched = False
         self._cook_restore_pos = None
         self._cook_restore_at = None
+        self._free_edge_dir = 0
+        self._free_edge_at = 0.0
+        self._free_edge_next = 0.0
 
     def _clear_input_state_locked(self) -> None:
         """在锁内统一释放输出并重置引擎、组合键和触控板状态。"""
@@ -966,12 +976,43 @@ class Daemon:
             return None
         return ((x - left) / (right - left), (y - top) / (bottom - top))
 
+    def _free_dpad_step(self, cmd: Command, out_tapped: set[str], now: float) -> None:
+        """自由烹饪 8x4：十字键移动；上/下边缘滚轮；按住边缘滚轮长按连发。"""
+        for btn, dx, dy in (
+            (Button.DPAD_UP, 0, -1), (Button.DPAD_DOWN, 0, 1),
+            (Button.DPAD_LEFT, -1, 0), (Button.DPAD_RIGHT, 1, 0),
+        ):
+            if btn in cmd.just_pressed:
+                self._cancel_cook_restore()
+                target, wheel = self.cooking.panel_nav(dx, dy)
+                if target is not None:
+                    self._set_cursor_norm(target[0], target[1])
+                    self._free_edge_dir = 0
+                elif wheel:
+                    out_tapped.add("wheel_up" if wheel > 0 else "wheel_down")
+                    self._free_edge_dir = 1 if wheel > 0 else -1
+                    self._free_edge_at = now
+                    self._free_edge_next = now + FREE_HOLD_DELAY
+                break
+        if self._free_edge_dir:
+            btn = Button.DPAD_UP if self._free_edge_dir > 0 else Button.DPAD_DOWN
+            if btn in cmd.pressed and now >= self._free_edge_next:
+                _target, wheel = self.cooking.panel_nav(0, -1 if self._free_edge_dir > 0 else 1)
+                if wheel:
+                    out_tapped.add("wheel_up" if wheel > 0 else "wheel_down")
+                    self._free_edge_next = now + FREE_HOLD_INTERVAL
+                else:
+                    self._free_edge_dir = 0
+
     def _route_cooking_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
     ) -> tuple[set[str], set[str]]:
         """烹饪顶层与食材面板：按键全部改为固定坐标点击；十字键到边缘发滚轮；长按 B 发 Esc。"""
         out_tapped: set[str] = set()
         out_held: set[str] = set()
+        if Button.R2 in cmd.pressed:
+            # RT：整个烹饪层和普通层一致，按住鼠标左键。
+            out_held.add("use_tool")
         if Button.EAST not in cmd.pressed:
             self._cook_b_latched = False
         if "phone" in held:
@@ -987,8 +1028,75 @@ class Daemon:
         if Button.SOUTH in cmd.just_pressed and Button.R1 not in cmd.pressed:
             # A = 鼠标左键单击：confirm_click 在 sink 里输出 mouse_left tap。
             out_tapped.add("confirm_click")
+        if self.cooking.free:
+            # ---- 自由烹饪子页 ----
+            if Button.L2 in cmd.just_pressed:
+                # LT：退出自由烹饪，回烹饪顶层。
+                self._cancel_cook_restore()
+                self._free_edge_dir = 0
+                self._queue_cook_click(CLICK_FREE, now)
+                self.cooking.request_free(now)
+                return out_tapped, out_held
+            if Button.R1 in cmd.pressed and Button.SOUTH in cmd.just_pressed:
+                # RB+A：开始烹饪；退出自由烹饪/面板回顶层，光标回点击前位置。
+                point = self._cursor_norm()
+                if point is None:
+                    point = self.cooking.panel_cursor_point()
+                self._cancel_cook_restore()
+                self._queue_cook_click(CLICK_START, now)
+                self._schedule_cook_restore(now, point)
+                self.cooking.leave_panel()
+                self.cooking.cancel_exit_check()
+                self._free_edge_dir = 0
+                return out_tapped, out_held
+            if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
+                # RB+X：当前槽减数量（点徽章橙色减号）。
+                self._cancel_cook_restore()
+                self.cooking.request_panel_minus(now)
+                return out_tapped, out_held
+            if Button.R1 in cmd.pressed and Button.DPAD_LEFT in cmd.just_pressed:
+                # RB+←：厨具 4 个固定坐标循环。
+                target = self.cooking.free_appliance_step()
+                if target is not None:
+                    self._cancel_cook_restore()
+                    self._queue_cook_click(target, now)
+                return out_tapped, out_held
+            if Button.R1 in cmd.pressed and Button.DPAD_DOWN in cmd.just_pressed:
+                self._cancel_cook_restore()
+                self.cooking.request_next_slot(now)
+                return out_tapped, out_held
+            if Button.R1 in cmd.pressed and Button.DPAD_UP in cmd.just_pressed:
+                self._cancel_cook_restore()
+                self.cooking.request_prev_slot(now)
+                return out_tapped, out_held
+            if Button.L1 in cmd.pressed:
+                if Button.DPAD_UP in cmd.just_pressed:
+                    target = self.cooking.free_category_step(-1)
+                elif Button.DPAD_DOWN in cmd.just_pressed:
+                    target = self.cooking.free_category_step(1)
+                else:
+                    target = None
+                if target is not None:
+                    self._cancel_cook_restore()
+                    self._queue_cook_click(target, now)
+                if Button.DPAD_RIGHT in cmd.just_pressed:
+                    # LB+→：详情。
+                    self._cancel_cook_restore()
+                    self._queue_cook_click(PANEL_DETAIL, now)
+                    self._schedule_cook_restore(now)
+                return out_tapped, out_held
+            if Button.R1 not in cmd.pressed and Button.L1 not in cmd.pressed:
+                self._free_dpad_step(cmd, out_tapped, now)
+            return out_tapped, out_held
         if self.cooking.panel:
             # ---- 食材面板子状态 ----
+            if Button.L2 in cmd.just_pressed:
+                # LT：从普通食材面板切到自由烹饪。
+                self._cancel_cook_restore()
+                self._free_edge_dir = 0
+                self._queue_cook_click(CLICK_FREE, now)
+                self.cooking.request_free(now)
+                return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.SOUTH in cmd.just_pressed:
                 # RB+A：点击“开始烹饪”；立刻退出面板回顶层，光标回点击前的位置，
                 # 并取消可能还在跑的长按 B 退出保护（烹饪动画期间不能误退层）。
@@ -1074,7 +1182,10 @@ class Daemon:
                 # LB+→：详情。
                 self._queue_cook_click(CLICK_DETAIL, now)
         if Button.L2 in cmd.just_pressed:
+            # LT：切到自由烹饪；等左侧分类栏出现再确认。
+            self._free_edge_dir = 0
             self._queue_cook_click(CLICK_FREE, now)
+            self.cooking.request_free(now)
         if (Button.R1 not in cmd.pressed and Button.L1 not in cmd.pressed
                 and (Button.DPAD_UP in cmd.just_pressed or Button.DPAD_DOWN in cmd.just_pressed)):
             # 默认 ↑/↓：把光标放到菜谱栏中心再发一格滚轮；右摇杆仍可移动鼠标。
