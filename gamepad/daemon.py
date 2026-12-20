@@ -1010,6 +1010,7 @@ class Daemon:
                     self._start_cook_scroll(direction, now)
                 return out_tapped, out_held
             if Button.R1 not in cmd.pressed:
+                # 一次只处理一个方向：十字键斜向抖动时不会一帧移动两格。
                 for btn, dx, dy in (
                     (Button.DPAD_UP, 0, -1), (Button.DPAD_DOWN, 0, 1),
                     (Button.DPAD_LEFT, -1, 0), (Button.DPAD_RIGHT, 1, 0),
@@ -1018,6 +1019,7 @@ class Daemon:
                         target = self.cooking.panel_move(dx, dy)
                         if target is not None:
                             self._queue_cook_click(target, now)
+                        break
             return out_tapped, out_held
         # ---- 烹饪顶层（菜品菜单）----
         if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
@@ -1335,8 +1337,9 @@ class Daemon:
                 click = self.cooking.take_click()
                 if click is not None:
                     self._queue_cook_click(click, now)
-                # 到点的固定坐标点击：重新落一次光标再注入确认点击。
-                while self._cook_click_queue and self._cook_click_queue[0][0] <= now:
+                # 到点的固定坐标点击：重新落一次光标再注入确认点击。每帧只发一次，
+                # 避免多个点击挤在同一帧时被合并成一个（看起来像跳格）。
+                if self._cook_click_queue and self._cook_click_queue[0][0] <= now:
                     _due, nx, ny = self._cook_click_queue.pop(0)
                     bounds = foreground_game_client()
                     if USER32 is not None and bounds is not None:

@@ -117,8 +117,11 @@ PANEL_CREAM = (236, 234, 212)
 PANEL_CREAM_TOL = 22
 # 面板物品格子（4 列圆形图标）识别区域
 CELL_REGION = (125 / 1680, 180 / 1050, 490 / 1680, 1010 / 1050)
-CELL_SAT_MIN = 28
-CELL_BRIGHT_MIN = 60
+# 格子底色识别：与面板奶油底色 (236,234,212) 的差 > 30 且亮度 > 70。
+# 不能用饱和度（灰色/不可用格子饱和度低，会漏检 → 行列缺格 → 跳格）。
+PANEL_BG = (236, 234, 212)
+PANEL_BG_DIST_MIN = 30
+PANEL_MIN_LUM = 70
 CELL_MIN_PX = 70
 CELL_MAX_PX = 92
 PANEL_OPEN_DELAY = 0.35
@@ -374,11 +377,14 @@ def _panel_cells(rgb, w: int, h: int):
             return []
         on = bytearray(W * H)
         px = rgb.load()
+        br, bg, bb = PANEL_BG
         for yy in range(H):
             row = yy * W
             for xx in range(W):
                 r, g, b = px[x0 + xx, y0 + yy]
-                if (max(r, g, b) - min(r, g, b)) > CELL_SAT_MIN and (r + g + b) / 3.0 > CELL_BRIGHT_MIN:
+                lum = (r + g + b) / 3.0
+                dist = max(abs(r - br), abs(g - bg), abs(b - bb))
+                if lum > PANEL_MIN_LUM and dist > PANEL_BG_DIST_MIN:
                     on[row + xx] = 1
         cells = []
         for minx, miny, maxx, maxy, _area in _components(on, W, H):
@@ -401,6 +407,19 @@ def _panel_cells(rgb, w: int, h: int):
         return rows
     except Exception:
         return []
+
+
+def _same_layout(a, b) -> bool:
+    """两次识别到的格子布局是否一致（行数、列数、各中心位置都在容差内）。"""
+    if not a or not b or len(a) != len(b):
+        return False
+    for ra, rb in zip(a, b):
+        if len(ra) != len(rb):
+            return False
+        for (xa, ya), (xb, yb) in zip(ra, rb):
+            if abs(xa - xb) > 0.004 or abs(ya - yb) > 0.004:
+                return False
+    return True
 
 
 def _panel_signature(rgb, w: int, h: int) -> bytes:
@@ -445,6 +464,8 @@ class CookingLayer:
         self._panel_force_reset = True
         self._panel_cells_at: float | None = None
         self._panel_cells_until = 0.0
+        # 稳定性校验用：上一次识别到的格子布局（连续两次一致才接受缓存）
+        self._panel_cand = None
         self._slot_at: float | None = None
         self._slot_index = 0
         self._page_rows = 0
@@ -488,6 +509,7 @@ class CookingLayer:
             self._panel_force_reset = True
             self._panel_cells_at = None
             self._panel_cells_until = 0.0
+            self._panel_cand = None
             self._slot_at = None
             self._slot_index = 0
             self._page_rows = 0
@@ -514,6 +536,7 @@ class CookingLayer:
             self._panel_cursor = (0, 0)
             self._panel_sig = b""
             self._panel_cells_at = None
+            self._panel_cand = None
             self._slot_at = None
 
     def request_next_slot(self, now: float | None = None) -> None:
@@ -576,6 +599,7 @@ class CookingLayer:
                 return
             self._panel_rows = []
             self._panel_force_reset = False
+            self._panel_cand = None
             self._panel_cells_at = (time.monotonic() if now is None else now) + 0.15
             self._panel_cells_until = self._panel_cells_at + 1.5
 
@@ -668,6 +692,7 @@ class CookingLayer:
                         self._panel_cursor = (0, 0)
                         self._panel_sig = b""
                         self._panel_force_reset = True
+                        self._panel_cand = None
                         self._panel_cells_at = None
                         self._panel_cells_until = 0.0
                         self._slot_at = None
@@ -712,6 +737,7 @@ class CookingLayer:
                         self._panel_cursor = (0, 0)
                         self._panel_sig = b""
                         self._panel_force_reset = True
+                        self._panel_cand = None
                         self._panel_cells_at = now + PANEL_OPEN_DELAY
                         self._panel_cells_until = now + PANEL_OPEN_DELAY + PANEL_OPEN_TIMEOUT
             return
@@ -719,30 +745,15 @@ class CookingLayer:
             with self._lock:
                 self._panel_cells_at = None
             image = self._grab()
-            ok = False
+            detected = None
             if image is not None:
                 w, h = image.size
                 if _panel_present(image, w, h):
                     rows_px = _panel_cells(image, w, h)
                     if rows_px:
                         rows = [[(x / w, y / h) for (x, y) in row] for row in rows_px]
-                        sig = _panel_signature(image, w, h)
-                        with self._lock:
-                            force = self._panel_force_reset
-                            same = (not force) and bool(self._panel_sig) and sig == self._panel_sig
-                            self._panel_rows = rows
-                            self._page_rows = max(self._page_rows, len(rows))
-                            self._panel_sig = sig
-                            if force or not same:
-                                self._panel_cursor = (0, 0)
-                            else:
-                                r, c = self._panel_cursor
-                                r = max(0, min(r, len(rows) - 1))
-                                c = max(0, min(c, max(0, len(rows[r]) - 1)))
-                                self._panel_cursor = (r, c)
-                            self._panel_force_reset = False
-                        ok = True
-            if not ok:
+                        detected = (rows, _panel_signature(image, w, h))
+            if detected is None:
                 with self._lock:
                     if now < self._panel_cells_until:
                         self._panel_cells_at = now + PANEL_RETRY_INTERVAL
@@ -751,6 +762,35 @@ class CookingLayer:
                         self._panel_rows = []
                         self._panel_cursor = (0, 0)
                         self._panel_sig = b""
+                        self._panel_cand = None
+                return
+            rows, sig = detected
+            with self._lock:
+                # 稳定性校验：连续两次识别到的格子布局一致才接受缓存，过滤面板
+                # 打开/滚动动画中的半截画面；超时则接受当前这次（至少可用）。
+                if _same_layout(self._panel_cand, rows):
+                    accept = True
+                elif now >= self._panel_cells_until:
+                    accept = True
+                else:
+                    self._panel_cand = rows
+                    self._panel_cells_at = now + PANEL_RETRY_INTERVAL
+                    accept = False
+                if accept:
+                    force = self._panel_force_reset
+                    same = (not force) and bool(self._panel_sig) and sig == self._panel_sig
+                    self._panel_rows = rows
+                    self._page_rows = max(self._page_rows, len(rows))
+                    self._panel_sig = sig
+                    self._panel_cand = None
+                    if force or not same:
+                        self._panel_cursor = (0, 0)
+                    else:
+                        r, c = self._panel_cursor
+                        r = max(0, min(r, len(rows) - 1))
+                        c = max(0, min(c, max(0, len(rows[r]) - 1)))
+                        self._panel_cursor = (r, c)
+                    self._panel_force_reset = False
             return
         if active and qty_at is not None and now >= qty_at:
             with self._lock:
