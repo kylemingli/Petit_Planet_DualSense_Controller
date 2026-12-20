@@ -1011,6 +1011,7 @@ class Daemon:
                 return out_tapped, out_held
             if Button.R1 not in cmd.pressed:
                 # 一次只处理一个方向：十字键斜向抖动时不会一帧移动两格。
+                # 只把光标移到格子中心，不自动点击；点击交给 A（左键）手动完成。
                 for btn, dx, dy in (
                     (Button.DPAD_UP, 0, -1), (Button.DPAD_DOWN, 0, 1),
                     (Button.DPAD_LEFT, -1, 0), (Button.DPAD_RIGHT, 1, 0),
@@ -1018,7 +1019,7 @@ class Daemon:
                     if btn in cmd.just_pressed:
                         target = self.cooking.panel_move(dx, dy)
                         if target is not None:
-                            self._queue_cook_click(target, now)
+                            self._set_cursor_norm(target[0], target[1])
                         break
             return out_tapped, out_held
         # ---- 烹饪顶层（菜品菜单）----
