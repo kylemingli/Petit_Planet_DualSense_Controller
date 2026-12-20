@@ -107,15 +107,6 @@ EXIT_CHECK_TIMEOUT = 1.0
 # ---- 食材面板（烹饪顶层按 RB+↓ 点击右侧食材槽后左侧出现）----
 # 右侧食材槽：亮色圆环（2 个或 3 个槽，y 位置随数量不同，需检测）
 SLOT_REGION = (1490 / 1680, 330 / 1050, 1680 / 1680, 760 / 1050)
-# 左侧食材面板的奶油色底：多个固定采样点都应是面板底色（普通层/菜品菜单不满足）
-PANEL_CREAM_POINTS = (
-    (300 / 1680, 150 / 1050),
-    (300 / 1680, 170 / 1050),
-    (500 / 1680, 500 / 1050),
-    (300 / 1680, 990 / 1050),
-)
-PANEL_CREAM = (236, 234, 212)
-PANEL_CREAM_TOL = 22
 # 面板物品格子（4 列圆形图标）识别区域
 CELL_REGION = (125 / 1680, 180 / 1050, 490 / 1680, 1010 / 1050)
 # 格子底色识别：与面板奶油底色 (236,234,212) 的差 > 30 且亮度 > 70。
@@ -346,23 +337,6 @@ def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
         return out
     except Exception:
         return []
-
-
-def _panel_present(rgb, w: int, h: int) -> bool:
-    """左侧食材面板是否出现：若干固定采样点都是奶油色面板底色。"""
-    try:
-        px = rgb.load()
-        for nx, ny in PANEL_CREAM_POINTS:
-            x = min(w - 1, max(0, int(nx * w)))
-            y = min(h - 1, max(0, int(ny * h)))
-            r, g, b = px[x, y]
-            if (abs(r - PANEL_CREAM[0]) > PANEL_CREAM_TOL
-                    or abs(g - PANEL_CREAM[1]) > PANEL_CREAM_TOL
-                    or abs(b - PANEL_CREAM[2]) > PANEL_CREAM_TOL):
-                return False
-        return True
-    except Exception:
-        return False
 
 
 def _panel_cells(rgb, w: int, h: int):
@@ -749,11 +723,12 @@ class CookingLayer:
             detected = None
             if image is not None:
                 w, h = image.size
-                if _panel_present(image, w, h):
-                    rows_px = _panel_cells(image, w, h)
-                    if rows_px:
-                        rows = [[(x / w, y / h) for (x, y) in row] for row in rows_px]
-                        detected = (rows, _panel_signature(image, w, h))
+                # 不再用固定采样点判“面板是否出现”（滚动条位置会命中采样点造成
+                # 漏判）；能识别到完整物品格子本身即说明面板存在。
+                rows_px = _panel_cells(image, w, h)
+                if rows_px:
+                    rows = [[(x / w, y / h) for (x, y) in row] for row in rows_px]
+                    detected = (rows, _panel_signature(image, w, h))
             if detected is None:
                 with self._lock:
                     if now < self._panel_cells_until:
