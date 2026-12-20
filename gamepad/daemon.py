@@ -69,9 +69,9 @@ DIALOGUE_ALLOWED_ACTIONS = frozenset({
 # 烹饪层固定坐标点击：光标移到目标后等一帧再点，给游戏 UI 悬停注册时间。
 COOK_CLICK_DELAY = 0.05
 # 食材面板一屏滚动（模拟鼠标左键拖动）：按下后稍等 → 移动到终点 → 停住 → 松开。
-COOK_SCROLL_PRESS_DELAY = 0.05
-COOK_SCROLL_MOVE = 0.18
-COOK_SCROLL_HOLD = 0.5
+# 食材面板滚动（LB+↑/↓）：发鼠标滚轮，一格滚轮=一行，共 6 格（第8行<->第2行）。
+COOK_WHEEL_NOTCHES = 6
+COOK_WHEEL_INTERVAL = 0.10
 
 
 def _log_runtime_error(text: str) -> None:
@@ -934,51 +934,39 @@ class Daemon:
         )
 
     def _start_cook_scroll(self, direction: int, now: float) -> None:
-        """LB+↑/↓：在食材面板里模拟鼠标左键拖动一屏。direction>0 向下滚。"""
-        if self._cook_scroll is not None or USER32 is None:
+        """LB+↑/↓：在食材面板发 6 格鼠标滚轮（一格=一行）；direction>0 向下滚。"""
+        if self._cook_scroll is not None:
             return
-        spec = self.cooking.panel_scroll_spec(direction)
-        if spec is None:
+        if self.cooking.panel_scroll_spec(direction) is None:
             return
-        bounds = foreground_game_client()
-        if bounds is None:
+        if foreground_game_client() is None:
             return
-        x, y0, y1 = spec
         self._cook_click_queue.clear()
-        self._set_cursor_norm(x, y0)
+        # 滚轮作用于光标所在列表：先把光标放到列表内第 2 行固定交点。
+        self._set_cursor_norm(PANEL_SCROLL_X, PANEL_SCROLL_ROW2)
+        # 向下滚 = 滚轮向下；向上滚 = 滚轮向上。
         self._cook_scroll = {
-            "x": x, "y0": y0, "y1": y1, "phase": "press",
-            "press_until": now + COOK_SCROLL_PRESS_DELAY,
-            "t0": now, "hold_until": 0.0,
+            "direction": -1 if direction > 0 else 1,
+            "remaining": COOK_WHEEL_NOTCHES,
+            "next_at": now,
         }
 
     def _cancel_cook_scroll(self) -> None:
         self._cook_scroll = None
 
-    def _advance_cook_scroll(self, now: float) -> bool:
-        """推进一屏拖动；返回 True 表示已完成并释放左键。"""
+    def _advance_cook_scroll(self, now: float, tapped: set[str]) -> None:
+        """按 0.1s 间隔逐格发滚轮；6 格后把光标放回第 2 行固定交点。"""
         sc = self._cook_scroll
-        if sc is None:
-            return True
-        if sc["phase"] == "press":
-            if now >= sc["press_until"]:
-                sc["phase"] = "move"
-                sc["t0"] = now
-            return False
-        if sc["phase"] == "move":
-            t = min(1.0, (now - sc["t0"]) / COOK_SCROLL_MOVE)
-            self._set_cursor_norm(sc["x"], sc["y0"] + (sc["y1"] - sc["y0"]) * t)
-            if t >= 1.0:
-                sc["phase"] = "hold"
-                sc["hold_until"] = now + COOK_SCROLL_HOLD
-            return False
-        if now >= sc["hold_until"]:
+        if sc is None or now < sc["next_at"]:
+            return
+        tapped.add("wheel_up" if sc["direction"] > 0 else "wheel_down")
+        sc["remaining"] -= 1
+        if sc["remaining"] <= 0:
             self._cook_scroll = None
             self.cooking.scroll_finished(now)
-            # 无论向下/向上滚都回到第 2 行的固定交点；上滚时只回位不点击。
             self._set_cursor_norm(PANEL_SCROLL_X, PANEL_SCROLL_ROW2)
-            return True
-        return False
+        else:
+            sc["next_at"] = now + COOK_WHEEL_INTERVAL
 
     def _route_cooking_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
@@ -1334,10 +1322,9 @@ class Daemon:
             dialogue_active = self.dialogue.active
             cooking_active = self.cooking.active
             if cooking_active:
-                # 食材面板一屏滚动：按住左键拖动，停 0.5s 后松开。
+                # 食材面板滚动：逐格发鼠标滚轮（一格=一行，共 6 格）。
                 if self._cook_scroll is not None:
-                    if not self._advance_cook_scroll(now):
-                        held.add("use_tool")
+                    self._advance_cook_scroll(now, tapped)
                 # 数量数字识别完成后，worker 交来 −/+ 目标；排进点击队列。
                 click = self.cooking.take_click()
                 if click is not None:

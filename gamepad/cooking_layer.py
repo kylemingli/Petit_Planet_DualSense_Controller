@@ -24,9 +24,8 @@
     鼠标目标来自固定交点网格，不再逐格识别（不会因某格识别失败整格跳过）
   * 十字键：在 32 个固定交点内移动，只把光标移到交点（不点击）；点击由 A
     手动完成；到边界光标保持
-  * LB+↑/↓：程序固定拖动 第 8 行交点(267,864) <-> 第 2 行交点(267,316)，
-    正好 6 行（停 0.5s 再松开）；无论方向，松手后光标都回到第 2 行交点
-    (267,316)（上滚时只回位不点击）
+  * LB+↑/↓：发鼠标滚轮，一格滚轮 = 一行，共 6 格（第 8 行 <-> 第 2 行）；
+    滚轮作用于列表，光标先放/最后回第 2 行交点 (267,316)，不点击
   * RB+↓：切下一个食材槽（面板随之换成对应分类，光标回第一交点）；
     长按 B = Esc 关面板回顶层
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入。
@@ -590,7 +589,7 @@ class CookingLayer:
             return rows[nr][nc]
 
     def panel_scroll_spec(self, direction: int):
-        """固定 6 行拖动参数 (x, y0, y1)；direction>0 向下滚（第8行 -> 第2行）。"""
+        """面板就绪检查（返回固定交点参考）；滚动已改由 daemon 发滚轮。"""
         with self._lock:
             if not self.active or not self._panel or not self._panel_rows:
                 return None
@@ -599,7 +598,7 @@ class CookingLayer:
             return (PANEL_SCROLL_X, PANEL_SCROLL_ROW2, PANEL_SCROLL_ROW8)
 
     def scroll_finished(self, now: float | None = None) -> None:
-        """固定拖动结束后：不动网格，光标放在第 2 行第 2 列（与松手后的交点一致）。"""
+        """滚轮结束后：不动网格，光标放在第 2 行第 2 列（第 2 行固定交点）。"""
         with self._lock:
             if not self.active or not self._panel:
                 return
