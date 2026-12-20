@@ -27,7 +27,8 @@
     同时发一格鼠标滚轮（下/上）让列表翻一行；左右到边界停
   * 面板打开/切槽后默认光标在首行首格 (178,224)
   * A：在图标中心左键点击（选中/增加食材）
-  * RB+A：点击右下角“开始烹饪”固定按钮 (1500,981)
+  * RB+A：点击右下角“开始烹饪”固定按钮 (1500,981)；点完退出面板回烹饪
+    顶层，光标回点击前位置（避免下一次 A 再点到“开始烹饪”）
   * RB+X：删除当前格子的食材——worker 定位徽章上的橙色减号后点击
   * LB+→：点击详情卡上的“详情 ▸”固定按钮 (714,470)；点完删除/详情后
     光标回当前图标中心
@@ -623,6 +624,34 @@ class CookingLayer:
             self._panel_cells_at = None
             self._panel_cand = None
             self._slot_at = None
+
+    def leave_panel(self) -> None:
+        """RB+A 点“开始烹饪”后：立刻退出食材面板子状态，回烹饪顶层。
+
+        游戏的烹饪过程结束、再回烹饪主界面是游戏设定；程序这边从点击开始就
+        回到顶层映射，期间继续屏蔽 F 的层检测。
+        """
+        with self._lock:
+            if not self._panel:
+                return
+            self._panel = False
+            self._panel_rows = []
+            self._panel_cursor = (0, 0)
+            self._panel_cursor_reset = False
+            self._panel_minus_at = None
+            self._panel_minus_click = None
+            self._panel_sig = b""
+            self._panel_force_reset = True
+            self._panel_cells_at = None
+            self._panel_cells_until = 0.0
+            self._panel_cand = None
+            self._slot_at = None
+
+    def cancel_exit_check(self) -> None:
+        """开始烹饪时取消还没跑完的长按 B 退出保护，避免烹饪动画期间误退层。"""
+        with self._lock:
+            self._exit_next = None
+            self._exit_until = 0.0
 
     def request_next_slot(self, now: float | None = None) -> None:
         """RB+↓：检测右侧食材槽并点击下一个（从简单入口一直循环）。"""

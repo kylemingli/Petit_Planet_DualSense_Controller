@@ -878,7 +878,7 @@ class Daemon:
                 self.dialogue.request_refresh(capsules=True, from_f=True)
             return
         if self.cooking.active:
-            # 烹饪层内 A 是鼠标右键、不再发 F；这里只做保护。
+            # 烹饪层内 A 只发左键、不再发 F（F 是普通层的层检测触发键）；这里只做保护。
             return
         if dialogue_on:
             self.dialogue.request_enter()
@@ -939,13 +939,30 @@ class Daemon:
         self._cook_restore_pos = None
         self._cook_restore_at = None
 
-    def _schedule_cook_restore(self, now: float) -> None:
-        """点击减号/详情后，等点击生效再把光标放回当前图标中心。"""
-        point = self.cooking.panel_cursor_point()
+    def _schedule_cook_restore(
+        self, now: float, point: tuple[float, float] | None = None,
+    ) -> None:
+        """点击后，等点击生效再把光标放回图标中心 / 点击前的位置。"""
+        if point is None:
+            point = self.cooking.panel_cursor_point()
         if point is None:
             return
         self._cook_restore_pos = point
         self._cook_restore_at = now + COOK_CLICK_DELAY + COOK_RESTORE_DELAY
+
+    def _cursor_norm(self) -> tuple[float, float] | None:
+        """当前鼠标在游戏窗口内的归一化坐标（用于点开始烹饪后回位）。"""
+        bounds = foreground_game_client()
+        if bounds is None:
+            return None
+        try:
+            x, y = cursor_pos()
+        except Exception:
+            return None
+        left, top, right, bottom = bounds
+        if not (left <= x < right and top <= y < bottom):
+            return None
+        return ((x - left) / (right - left), (y - top) / (bottom - top))
 
     def _route_cooking_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
@@ -971,9 +988,16 @@ class Daemon:
         if self.cooking.panel:
             # ---- 食材面板子状态 ----
             if Button.R1 in cmd.pressed and Button.SOUTH in cmd.just_pressed:
-                # RB+A：点击“开始烹饪”。
+                # RB+A：点击“开始烹饪”；立刻退出面板回顶层，光标回点击前的位置，
+                # 并取消可能还在跑的长按 B 退出保护（烹饪动画期间不能误退层）。
+                point = self._cursor_norm()
+                if point is None:
+                    point = self.cooking.panel_cursor_point()
                 self._cancel_cook_restore()
                 self._queue_cook_click(CLICK_START, now)
+                self._schedule_cook_restore(now, point)
+                self.cooking.leave_panel()
+                self.cooking.cancel_exit_check()
                 return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
                 # RB+X：删除当前格子的食材（worker 定位徽章上的橙色减号后点击）。
@@ -1010,8 +1034,12 @@ class Daemon:
             return out_tapped, out_held
         # ---- 烹饪顶层（菜品菜单）----
         if Button.R1 in cmd.pressed and Button.SOUTH in cmd.just_pressed:
-            # RB+A：点击“开始烹饪”。
+            # RB+A：点击“开始烹饪”；光标回点击前的位置，取消旧的退出保护。
+            point = self._cursor_norm()
+            self._cancel_cook_restore()
             self._queue_cook_click(CLICK_START, now)
+            self._schedule_cook_restore(now, point)
+            self.cooking.cancel_exit_check()
         if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
             target = self.cooking.cycle_category()
             if target is not None:

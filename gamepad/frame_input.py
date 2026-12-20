@@ -155,6 +155,13 @@ def plan_frame_input(
     )
     if swipe_target:
         tapped = tapped | {swipe_target}
+    if cooking_layer:
+        # 烹饪层不再发 F（interact）：A 的 F 是普通层的层检测触发键，在烹饪层
+        # 只会误触层检测；这里在管线末端再兜一层，只保留 A 的左键点击。
+        held = set(held)
+        held.discard("interact")
+        tapped = set(tapped)
+        tapped.discard("interact")
 
     return FrameInput(
         # 对话层不屏蔽左摇杆：层判断/退出不够及时时，玩家仍能移动人物。
