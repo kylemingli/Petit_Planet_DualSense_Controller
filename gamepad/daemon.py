@@ -18,6 +18,7 @@ from .cooking_layer import (
     CLICK_FREE,
     CLICK_POWER,
     CLICK_SKILL,
+    CLICK_START,
     PANEL_DEFAULT_CURSOR,
     PANEL_DETAIL,
     CookingLayer,
@@ -964,13 +965,18 @@ class Daemon:
                 self._cancel_cook_restore()
             out_held.add("phone")
             return out_tapped, out_held
-        if Button.SOUTH in cmd.just_pressed:
+        if Button.SOUTH in cmd.just_pressed and Button.R1 not in cmd.pressed:
             # A = 鼠标左键单击：confirm_click 在 sink 里输出 mouse_left tap。
             out_tapped.add("confirm_click")
         if self.cooking.panel:
             # ---- 食材面板子状态 ----
-            if Button.R1 in cmd.pressed and Button.NORTH in cmd.just_pressed:
-                # RB+Y：删除当前格子的食材（worker 定位徽章上的橙色减号后点击）。
+            if Button.R1 in cmd.pressed and Button.SOUTH in cmd.just_pressed:
+                # RB+A：点击“开始烹饪”。
+                self._cancel_cook_restore()
+                self._queue_cook_click(CLICK_START, now)
+                return out_tapped, out_held
+            if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
+                # RB+X：删除当前格子的食材（worker 定位徽章上的橙色减号后点击）。
                 self._cancel_cook_restore()
                 self.cooking.request_panel_minus(now)
                 return out_tapped, out_held
@@ -1003,6 +1009,9 @@ class Daemon:
                         break
             return out_tapped, out_held
         # ---- 烹饪顶层（菜品菜单）----
+        if Button.R1 in cmd.pressed and Button.SOUTH in cmd.just_pressed:
+            # RB+A：点击“开始烹饪”。
+            self._queue_cook_click(CLICK_START, now)
         if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
             target = self.cooking.cycle_category()
             if target is not None:
