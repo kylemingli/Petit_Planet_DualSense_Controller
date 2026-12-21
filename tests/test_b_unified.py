@@ -96,6 +96,35 @@ class BRouteTests(unittest.TestCase):
         self.assertEqual(held, set())
         self.assertTrue(daemon.cooking.active)
         self.assertIsNotNone(daemon.exit_check._pending_at)
+        self.assertIsNotNone(daemon.cooking._top_check_at)
+
+    def test_cooking_top_check_clears_panel_after_short_b(self):
+        daemon = self._daemon()
+        layer = daemon.cooking
+        layer.set_enabled(True)
+        layer.active = True
+        layer._panel = True
+        layer._panel_rows = [[(0.1, 0.2)]]
+        layer._capture_top_state = lambda: (3, False)
+        layer.request_top_check(0.0)
+        layer.tick(0.3)
+        self.assertTrue(layer.panel)
+        layer.tick(0.4)
+        self.assertFalse(layer.panel)
+        self.assertFalse(layer.free)
+        self.assertTrue(layer.active)
+
+    def test_cooking_top_check_keeps_panel_without_top_features(self):
+        daemon = self._daemon()
+        layer = daemon.cooking
+        layer.set_enabled(True)
+        layer.active = True
+        layer._panel = True
+        layer._capture_top_state = lambda: (1, True)
+        layer.request_top_check(0.0)
+        layer.tick(0.3)
+        layer.tick(0.4)
+        self.assertTrue(layer.panel)
 
     def test_cooking_long_b_unconditional_reset(self):
         daemon = self._daemon()

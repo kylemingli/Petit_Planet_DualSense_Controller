@@ -19,7 +19,9 @@
   * 默认 ↑/↓ = 菜谱栏滚轮：先把光标放到菜谱栏中心 (290,550)，再发一格滚轮；
     菜谱不建固定网格，滚完用右摇杆移光标、A 点菜谱
   * B 固定（不参与改键）：短按 = Esc 子层回退，由公共 LayerExitCheck 延迟截图
-    确认主界面（Esc / Q C Enter / 背包，连续两帧）后复位烹饪层，否则保持；
+    确认主界面（Esc / Q C Enter / 背包，连续两帧）后复位烹饪层；同时由本层
+    检查是否回到普通烹饪顶层（与进入时同一组特征，连续两帧），命中则清掉
+    食材面板/自由烹饪子状态并保留烹饪层映射，两种检查都没命中就保持现状；
     长按 = Esc 并无条件强制复位到普通层。旧的“长按 B 退出保护”已取消。
 - 食材面板子状态（顶层 RB+↓ 点击右侧下一个食材槽打开；RB+A 开始烹饪或 B 按统一规则离开）：
   * 右侧食材槽检测亮色圆环（2 个/3 个布局都支持），按 y 从上到下；RB+↓ 下一个、
@@ -125,6 +127,11 @@ FREE_APPLIANCE_TOGGLE = (1083 / 1680, 957 / 1050)  # 底部呼出/当前（开/�
 # 按 LT 切自由烹饪后，等界面出现再确认左侧分类栏/面板。
 FREE_OPEN_DELAY = 0.35
 FREE_OPEN_TIMEOUT = 1.2
+# B 短按回退后，确认已回到普通烹饪顶层的特征检查（与进入时同一组特征）。
+TOP_CHECK_DELAY = 0.3
+TOP_CHECK_INTERVAL = 0.1
+TOP_CHECK_CONFIRM = 2
+TOP_CHECK_TIMEOUT = 1.0
 
 # 数量气泡搜索区域（黄色气泡；x 随滑块移动，y 固定）
 BUBBLE_BOX = (990 / 1680, 916 / 1050, 1290 / 1680, 960 / 1050)
@@ -583,6 +590,11 @@ class CookingLayer:
         self._free_check_at: float | None = None
         self._free_check_enter = True
         self._free_check_until = 0.0
+        # B 短按发 Esc 后，确认是否回到“烹饪顶层”（普通烹饪菜单）：
+        # 用进入时的特征延迟截图，连续两帧命中才清掉面板/自由烹饪子状态。
+        self._top_check_at: float | None = None
+        self._top_check_until = 0.0
+        self._top_check_confirm = 0
         self._reported = ""
 
     @property
@@ -608,6 +620,41 @@ class CookingLayer:
             self._free_check_enter = not self._free
             self._free_check_at = now2 + FREE_OPEN_DELAY
             self._free_check_until = now2 + FREE_OPEN_TIMEOUT
+
+    def request_top_check(self, now: float | None = None) -> None:
+        """B 短按发 Esc 后：确认是否回到普通烹饪顶层。
+
+        回到顶层只清掉食材面板/自由烹饪子状态并保留烹饪层映射；没回到顶层
+        （还在面板里）则什么都不改。普通层退出仍由 daemon 的 LayerExitCheck 判断。
+        """
+        with self._lock:
+            if not self.active:
+                return
+            now2 = time.monotonic() if now is None else now
+            self._top_check_at = now2 + TOP_CHECK_DELAY
+            self._top_check_until = now2 + TOP_CHECK_TIMEOUT
+            self._top_check_confirm = 0
+
+    def _clear_subpage_locked(self) -> None:
+        """清掉食材面板/自由烹饪子状态，回到烹饪顶层映射（调用方持锁）。"""
+        self._qty_at = None
+        self._click = None
+        self._panel = False
+        self._panel_rows = []
+        self._panel_cursor = (0, 0)
+        self._panel_cursor_reset = False
+        self._panel_minus_at = None
+        self._panel_minus_click = None
+        self._panel_sig = b""
+        self._panel_cells_at = None
+        self._panel_cand = None
+        self._panel_force_reset = True
+        self._slot_at = None
+        self._free = False
+        self._free_check_at = None
+        self._free_check_until = 0.0
+        self._top_check_at = None
+        self._top_check_confirm = 0
 
     def free_category_step(self, delta: int) -> tuple[float, float] | None:
         """LB+↑/↓：自由烹饪左分类栏上/下一个；到首尾停；切换后网格光标回第一格。"""
@@ -672,6 +719,9 @@ class CookingLayer:
             self._free_check_at = None
             self._free_check_enter = True
             self._free_check_until = 0.0
+            self._top_check_at = None
+            self._top_check_until = 0.0
+            self._top_check_confirm = 0
 
     def leave_panel(self) -> None:
         """RB+A 点“开始烹饪”后：立刻退出食材面板/自由烹饪，回烹饪顶层。
@@ -696,6 +746,8 @@ class CookingLayer:
             self._panel_cells_until = 0.0
             self._panel_cand = None
             self._slot_at = None
+            self._top_check_at = None
+            self._top_check_confirm = 0
 
     def request_next_slot(self, now: float | None = None) -> None:
         """RB+↓：检测右侧食材槽并点击下一个（到最后一个停，不循环）。"""
@@ -824,6 +876,8 @@ class CookingLayer:
             free_check_at = self._free_check_at
             free_check_enter = self._free_check_enter
             free_check_until = self._free_check_until
+            top_check_at = self._top_check_at
+            top_check_until = self._top_check_until
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
@@ -864,6 +918,9 @@ class CookingLayer:
                         self._free_check_at = None
                         self._free_check_enter = True
                         self._free_check_until = 0.0
+                        self._top_check_at = None
+                        self._top_check_until = 0.0
+                        self._top_check_confirm = 0
                         self._reported = "cook_enter"
                 return
             if hits is not None:
@@ -872,6 +929,28 @@ class CookingLayer:
                 with self._lock:
                     self._pending_at = None
                     self._confirm = 0
+            return
+        if active and top_check_at is not None and now >= top_check_at:
+            with self._lock:
+                self._top_check_at = None
+            top_state = self._capture_top_state()
+            with self._lock:
+                if (
+                    top_state is not None
+                    and top_state[0] >= FEATURE_HITS_MIN
+                    and not top_state[1]
+                ):
+                    self._top_check_confirm += 1
+                    if self._top_check_confirm >= TOP_CHECK_CONFIRM:
+                        self._top_check_confirm = 0
+                        self._clear_subpage_locked()
+                        return
+                else:
+                    self._top_check_confirm = 0
+                if now < top_check_until:
+                    self._top_check_at = now + TOP_CHECK_INTERVAL
+                else:
+                    self._top_check_confirm = 0
             return
         if active and free_check_at is not None and now >= free_check_at:
             with self._lock:
@@ -1026,6 +1105,17 @@ class CookingLayer:
             return None
         try:
             return feature_hits(image)
+        except Exception:
+            return None
+
+    def _capture_top_state(self) -> tuple[int, bool] | None:
+        """烹饪顶层判定用：特征命中数 + 左侧面板是否仍在。"""
+        image = self._grab()
+        if image is None:
+            return None
+        try:
+            w, h = image.size
+            return feature_hits(image), _panel_present(image, w, h)
         except Exception:
             return None
 

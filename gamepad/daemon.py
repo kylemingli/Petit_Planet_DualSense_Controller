@@ -1030,10 +1030,12 @@ class Daemon:
             return out_tapped, out_held
         if "context_exit" in tapped:
             # B 短按 = Esc 子层回退；发 Esc 后用统一主界面检查确认，未确认就保持
-            # 烹饪层映射（旧的“长按 B 专属退出保护”已取消）。
+            # 烹饪层映射；同时让烹饪层用同一组顶层特征校对子页，避免面板已回
+            # 顶层但程序还停在面板映射。
             self._cancel_cook_restore()
             self._cook_click_queue.clear()
             self.exit_check.request(now)
+            self.cooking.request_top_check(now)
             out_tapped.add("close_ui")
             return out_tapped, out_held
         if Button.SOUTH in cmd.just_pressed and Button.R1 not in cmd.pressed:

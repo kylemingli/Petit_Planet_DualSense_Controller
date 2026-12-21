@@ -13,4 +13,4 @@ __all__ = [
     "classify",
     "profile_for",
 ]
-__version__ = "1.32.4-test.1"
+__version__ = "1.32.4-test.2"
