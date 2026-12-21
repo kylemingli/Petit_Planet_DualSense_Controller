@@ -18,10 +18,10 @@
   * RB + ←/→ = 菜品数量 减少/增加 1 份（到 1/5 停，不循环；先截图读气泡数字）
   * 默认 ↑/↓ = 菜谱栏滚轮：先把光标放到菜谱栏中心 (290,550)，再发一格滚轮；
     菜谱不建固定网格，滚完用右摇杆移光标、A 点菜谱
-  * 长按 B = Esc 退出保护：先保持烹饪层映射，0.15s 起每 0.1s 截图反馈是否已回
-    普通层；识别到普通层特征（Esc / Q C Enter / 背包）才关闭烹饪层，否则保持
-    （子层 Esc 退回烹饪顶层时映射不丢）。普通层长按 B 不受影响。
-- 食材面板子状态（顶层 RB+↓ 点击右侧下一个食材槽打开；RB+A 开始烹饪或长按 B 会离开）：
+  * B 固定（不参与改键）：短按 = Esc 子层回退，由公共 LayerExitCheck 延迟截图
+    确认主界面（Esc / Q C Enter / 背包，连续两帧）后复位烹饪层，否则保持；
+    长按 = Esc 并无条件强制复位到普通层。旧的“长按 B 退出保护”已取消。
+- 食材面板子状态（顶层 RB+↓ 点击右侧下一个食材槽打开；RB+A 开始烹饪或 B 按统一规则离开）：
   * 右侧食材槽检测亮色圆环（2 个/3 个布局都支持），按 y 从上到下；RB+↓ 下一个、
     RB+↑ 上一个，到首尾停
   * 背景参照固定：白框外沿、列表可视区、4 列 x、8 个完整行 y；有效交点 =
@@ -38,7 +38,7 @@
   * LB+→：点击详情卡上的“详情 ▸”固定按钮 (714,470)；点完删除/详情后
     光标回当前图标中心
   * RB+↓/↑：切下一个/上一个食材槽（面板随之换成对应分类，光标回第一交点；
-    到首尾停）；长按 B = Esc 关面板回顶层
+    到首尾停）；B 短按 = Esc + 统一检查，长按 = 强制复位
 - 自由烹饪子页（LT 切；普通烹饪键位完全不变）：
   * 子页特征：左侧分类栏；LT 进入后 worker 用面板锚点确认并置 _free
   * 左侧 8x4 同普通食材面板：十字键 + 边缘滚轮；长按仅自由烹饪的边缘滚轮
@@ -68,10 +68,7 @@ except Exception:  # 精简构建 / 缺 Pillow
     AVAILABLE = False
 
 from .dialogue_layer import (
-    _bag_hud_present,
-    _bl_hud_present,
     _box_px,
-    _esc_present,
     _ncc,
 )
 from .sink import foreground_game_client
@@ -144,11 +141,6 @@ ENTRY_DELAY = 0.5
 ENTRY_TIMEOUT = 2.5
 CONFIRM_FRAMES = 2
 QTY_DELAY = 0.15
-# 长按 B（Esc）后的退出保护：保持烹饪层，靠截图反馈判断是否已回普通层。
-# 0.15s 起每 0.1s 看一次，最长 1s；普通层特征命中 1 次就退出烹饪层。
-EXIT_CHECK_DELAY = 0.15
-EXIT_CHECK_INTERVAL = 0.1
-EXIT_CHECK_TIMEOUT = 1.0
 
 # ---- 食材面板（烹饪顶层按 RB+↓ 点击右侧食材槽后左侧出现）----
 # 右侧食材槽：亮色圆环（2 个或 3 个槽，y 位置随数量不同，需检测）
@@ -563,8 +555,6 @@ class CookingLayer:
         self._qty_dir = 1
         self._click: tuple[float, float] | None = None
         # 长按 B（Esc）后的退出保护：保持烹饪层，定时截图反馈是否回到普通层。
-        self._exit_next: float | None = None
-        self._exit_until = 0.0
         # 食材面板子状态（RB+↓ 打开）：格子缓存为归一化坐标的二维表
         self._panel = False
         self._panel_rows: list[list[tuple[float, float]]] = []
@@ -658,8 +648,6 @@ class CookingLayer:
             self.active = False
             self._pending_at = None
             self._confirm = 0
-            self._exit_next = None
-            self._exit_until = 0.0
             self._category = 0
             self._qty_at = None
             self._qty_dir = 1
@@ -685,36 +673,6 @@ class CookingLayer:
             self._free_check_enter = True
             self._free_check_until = 0.0
 
-    def request_exit_check(self, now: float | None = None) -> None:
-        """长按 B 发出 Esc 后：先保持烹饪层，定时截图反馈是否已回普通层。
-
-        只有截图明确识别到普通层特征才关闭烹饪层；否则保持（子层 Esc 回烹饪顶层
-        时映射不丢）。普通层长按 B 不会走到这里。
-        """
-        if not self.active:
-            return
-        now = time.monotonic() if now is None else now
-        with self._lock:
-            if not self.active:
-                return
-            self._exit_next = now + EXIT_CHECK_DELAY
-            self._exit_until = now + EXIT_CHECK_TIMEOUT
-            self._qty_at = None
-            self._click = None
-            # Esc 会关闭食材面板（回到烹饪顶层）；普通层特征由退出保护再判断。
-            self._panel = False
-            self._panel_rows = []
-            self._panel_cursor = (0, 0)
-            self._panel_cursor_reset = False
-            self._panel_minus_at = None
-            self._panel_minus_click = None
-            self._panel_sig = b""
-            self._panel_cells_at = None
-            self._panel_cand = None
-            self._slot_at = None
-            self._free = False
-            self._free_check_at = None
-
     def leave_panel(self) -> None:
         """RB+A 点“开始烹饪”后：立刻退出食材面板/自由烹饪，回烹饪顶层。
 
@@ -738,12 +696,6 @@ class CookingLayer:
             self._panel_cells_until = 0.0
             self._panel_cand = None
             self._slot_at = None
-
-    def cancel_exit_check(self) -> None:
-        """开始烹饪时取消还没跑完的长按 B 退出保护，避免烹饪动画期间误退层。"""
-        with self._lock:
-            self._exit_next = None
-            self._exit_until = 0.0
 
     def request_next_slot(self, now: float | None = None) -> None:
         """RB+↓：检测右侧食材槽并点击下一个（到最后一个停，不循环）。"""
@@ -825,22 +777,6 @@ class CookingLayer:
             reset, self._panel_cursor_reset = self._panel_cursor_reset, False
         return reset
 
-    def _check_normal_layer(self) -> bool:
-        """截图反馈：当前是否已是普通层（Esc 键帽 / Q C Enter / 背包任一命中）。"""
-        image = self._grab()
-        if image is None:
-            return False
-        try:
-            gray = image.convert("L")
-            w, h = gray.size
-            return bool(
-                _esc_present(gray, w, h)
-                or _bl_hud_present(gray, w, h)
-                or _bag_hud_present(gray, w, h)
-            )
-        except Exception:
-            return False
-
     def cycle_category(self) -> tuple[float, float] | None:
         """按固定顺序返回下一次 RB+X 要点击的分类图标坐标，并推进状态。"""
         with self._lock:
@@ -854,8 +790,6 @@ class CookingLayer:
         """RB+←/→ 菜品数量：延迟截图读数字，减少/增加 1 份（到 1/5 停，不循环）。"""
         with self._lock:
             if not self.active:
-                return
-            if self._exit_next is not None:
                 return
             if self._qty_at is not None:
                 return
@@ -883,8 +817,6 @@ class CookingLayer:
             pending = self._pending_at
             active = self.active
             qty_at = self._qty_at
-            exit_next = self._exit_next
-            exit_until = self._exit_until
             slot_at = self._slot_at
             cells_at = self._panel_cells_at
             panel = self._panel
@@ -912,8 +844,6 @@ class CookingLayer:
                         self._qty_at = None
                         self._qty_dir = 1
                         self._click = None
-                        self._exit_next = None
-                        self._exit_until = 0.0
                         self._panel = False
                         self._panel_rows = []
                         self._panel_cursor = (0, 0)
@@ -942,19 +872,6 @@ class CookingLayer:
                 with self._lock:
                     self._pending_at = None
                     self._confirm = 0
-            return
-        if active and exit_next is not None and now >= exit_next:
-            # 退出保护：保持烹饪层，等截图反馈确认已回普通层才关闭烹饪层。
-            if self._check_normal_layer():
-                self.deactivate()
-                with self._lock:
-                    self._reported = "cook_exit_normal"
-                return
-            with self._lock:
-                if now >= exit_until:
-                    self._exit_next = None
-                else:
-                    self._exit_next = now + EXIT_CHECK_INTERVAL
             return
         if active and free_check_at is not None and now >= free_check_at:
             with self._lock:

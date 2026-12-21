@@ -9,7 +9,7 @@ import threading
 import time
 
 from .bindings import ACTION_CATALOG, BindingStore, ChordResolver
-from .build_exit_check import BuildExitCheck
+from .layer_exit_check import LayerExitCheck
 from .devices import GamepadManager, list_hid_pads
 from .dialogue_layer import AVAILABLE as DIALOGUE_AVAILABLE, DialogueLayer
 from .cooking_layer import (
@@ -345,7 +345,7 @@ class Daemon:
         self._free_edge_at = 0.0
         self._free_edge_next = 0.0
         # 建造层短按 Esc 是否已退回普通层：延迟 1.5s 截图检查普通层 HUD 标志。
-        self.build_check = BuildExitCheck()
+        self.exit_check = LayerExitCheck()
         # 对话层内推左摇杆：静止→推动 的边沿触发一次识别（冷却 1s），用于发现
         # 剧情自己结束的对话并退回普通层，避免层残留让 F 无法正常交互。
         self._dialogue_stick_moving = False
@@ -834,7 +834,7 @@ class Daemon:
             self._profile_cache[kind] = profile
         return profile
 
-    def _apply_build_toggle(self, held: set[str], tapped: set[str]) -> None:
+    def _apply_build_toggle(self, held: set[str], tapped: set[str], now: float) -> None:
         """让建造层跟随游戏编辑器，并处理点按 RB 循环工具组这两个内部动作。
 
         output 为空串本就不发键；这里显式移除循环动作，避免出现在 active_actions
@@ -844,6 +844,9 @@ class Daemon:
         建造层的进出没有手动开关，只认游戏侧信号：Y 发出的 K 是「进星球建设」，
         长按 B 发出的 Esc 是「退出编辑器」。这两个键都由本程序自己发出，所以能
         直接拿来同步，用户不必再记一个额外的切换键。
+
+        B 固定：短按发 Esc 后走统一的主界面检查（没检测到就保持建造层映射），
+        长按（phone）无条件立刻复位到普通层映射。
         """
         cycling = "build_tool_cycle" in held or "build_tool_cycle" in tapped
         held.discard("build_tool_cycle")
@@ -852,18 +855,17 @@ class Daemon:
         if "planet_build" in tapped:
             if not self._build_mode:
                 self._build_mode = True
-                self.build_check.cancel()
+                self.exit_check.cancel()
                 self.hub.publish(build_mode=True)
         elif (tapped | held) & {"phone", "close_ui"}:
             if self._build_mode:
                 self._build_mode = False
-                self.build_check.cancel()
+                self.exit_check.cancel()
                 self.hub.publish(build_mode=False)
 
-        # 建造层内短按 Esc（B 短按 → build_cancel）：游戏可能直接退回普通层，
-        # 延迟 1.5s 截图看普通层 HUD 是否出现；检查在途时重复按忽略。
+        # B 短按（build_cancel）发过 Esc：统一延迟截图检查主界面；确认才退出。
         if self._build_mode and "build_cancel" in tapped:
-            self.build_check.request()
+            self.exit_check.request(now)
 
         if cycling and not self._tool_cycle_latched:
             self._tool_cycle_latched = True
@@ -1008,7 +1010,7 @@ class Daemon:
     def _route_cooking_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
     ) -> tuple[set[str], set[str]]:
-        """烹饪顶层与食材面板：按键全部改为固定坐标点击；十字键到边缘发滚轮；长按 B 发 Esc。"""
+        """烹饪顶层与食材面板：按键固定坐标点击；十字键到边缘发滚轮；B 短按=Esc+统一检查，长按=强制复位。"""
         out_tapped: set[str] = set()
         out_held: set[str] = set()
         if Button.R2 in cmd.pressed:
@@ -1017,14 +1019,22 @@ class Daemon:
         if Button.EAST not in cmd.pressed:
             self._cook_b_latched = False
         if "phone" in held:
-            # 长按 B = Esc：先保持烹饪层映射，定时截图反馈；只有识别到普通层特征
-            # 才关闭烹饪层（子层 Esc 回烹饪顶层时映射不丢）。普通层不走这里。
+            # 长按 B：无条件立刻复位到普通层映射（不检查、不等确认）。
             if not self._cook_b_latched:
                 self._cook_b_latched = True
-                self.cooking.request_exit_check(now)
                 self._cook_click_queue.clear()
                 self._cancel_cook_restore()
+                self.exit_check.cancel()
+                self.cooking.deactivate()
             out_held.add("phone")
+            return out_tapped, out_held
+        if "context_exit" in tapped:
+            # B 短按 = Esc 子层回退；发 Esc 后用统一主界面检查确认，未确认就保持
+            # 烹饪层映射（旧的“长按 B 专属退出保护”已取消）。
+            self._cancel_cook_restore()
+            self._cook_click_queue.clear()
+            self.exit_check.request(now)
+            out_tapped.add("close_ui")
             return out_tapped, out_held
         if Button.SOUTH in cmd.just_pressed and Button.R1 not in cmd.pressed:
             # A = 鼠标左键单击：confirm_click 在 sink 里输出 mouse_left tap。
@@ -1047,7 +1057,7 @@ class Daemon:
                 self._queue_cook_click(CLICK_START, now)
                 self._schedule_cook_restore(now, point)
                 self.cooking.leave_panel()
-                self.cooking.cancel_exit_check()
+                self.exit_check.cancel()
                 self._free_edge_dir = 0
                 return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
@@ -1113,7 +1123,7 @@ class Daemon:
                 self._queue_cook_click(CLICK_START, now)
                 self._schedule_cook_restore(now, point)
                 self.cooking.leave_panel()
-                self.cooking.cancel_exit_check()
+                self.exit_check.cancel()
                 return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
                 # RB+X：删除当前格子的食材（worker 定位徽章上的橙色减号后点击）。
@@ -1159,7 +1169,7 @@ class Daemon:
             self._cancel_cook_restore()
             self._queue_cook_click(CLICK_START, now)
             self._schedule_cook_restore(now, point)
-            self.cooking.cancel_exit_check()
+            self.exit_check.cancel()
         if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
             target = self.cooking.cycle_category()
             if target is not None:
@@ -1454,12 +1464,15 @@ class Daemon:
             # 对话层 / 烹饪层激活时不处理建造层开关：RB+Y(planet_build) 是原始组合动作，
             # 若先走 _apply_build_toggle 会直接进建造层（哪怕层路由随后会过滤掉它）。
             if not (self.dialogue.active or self.cooking.active):
-                self._apply_build_toggle(held, tapped)
-            if self.build_check.take_result() and self._build_mode:
-                # 短按 Esc 后截图确认已回到普通层：退出建造层，长按退出一致的清理。
-                self._build_mode = False
-                self.build_check.cancel()
-                self.hub.publish(build_mode=False)
+                self._apply_build_toggle(held, tapped, now)
+            if self.exit_check.take_result():
+                # B 短按发 Esc 后，统一检查确认已回主界面：只复位当前特殊层的映射。
+                self.exit_check.cancel()
+                if self._build_mode:
+                    self._build_mode = False
+                    self.hub.publish(build_mode=False)
+                if self.cooking.active:
+                    self.cooking.deactivate()
             dialogue_on = DIALOGUE_AVAILABLE and self.engine.config.dialogue_layer
             cooking_on = COOKING_AVAILABLE and self.engine.config.cooking_layer
             self.dialogue.set_enabled(dialogue_on)
@@ -1612,10 +1625,10 @@ class Daemon:
                 target=self.cooking.run, args=(bg_stop,), name="petitpad-cooking", daemon=True,
             )
             cooking_thread.start()
-            build_check_thread = threading.Thread(
-                target=self.build_check.run, args=(bg_stop,), name="petitpad-buildcheck", daemon=True,
+            exit_check_thread = threading.Thread(
+                target=self.exit_check.run, args=(bg_stop,), name="petitpad-exitcheck", daemon=True,
             )
-            build_check_thread.start()
+            exit_check_thread.start()
 
         with _high_res_timer():
             next_tick = time.monotonic()

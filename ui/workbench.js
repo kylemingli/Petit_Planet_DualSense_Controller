@@ -5,6 +5,7 @@ const PS_BODY = "M308 92 L452 92 C492 92 528 98 548 116 C572 138 588 184 598 242
 const XBOX_BODY = "M380 94 C332 94 286 100 248 114 C214 127 188 156 176 202 C164 250 156 298 164 344 C170 378 192 396 220 392 C246 388 264 366 280 332 C294 302 308 282 326 276 C348 270 412 270 434 276 C452 282 466 302 480 332 C496 366 514 388 540 392 C568 396 590 378 596 344 C604 298 596 250 584 202 C572 156 546 127 512 114 C474 100 428 94 380 94 Z";
 const SWITCH_BODY = "M380 96 C334 96 292 102 256 116 C220 130 194 160 184 204 C174 248 168 296 174 342 C179 376 202 396 230 392 C256 388 274 366 288 334 C300 306 312 288 328 281 C348 274 412 274 432 281 C448 288 460 306 472 334 C486 366 504 388 530 392 C558 396 581 376 586 342 C592 296 586 248 576 204 C566 160 540 130 504 116 C468 102 426 96 380 96 Z";
 
+const FIXED_B_ACTIONS = new Set(["phone", "context_exit", "build_cancel"]);
 const DEFAULT_ACTIONS = [
   {id:"use_tool", name:"使用手持工具", group:"core", key_label:"鼠标左键", mode:"hold", default_chord:"r2"},
   {id:"sprint", name:"冲刺 / 取消冲刺", group:"core", key_label:"鼠标右键", mode:"tap", default_chord:"l1"},
@@ -586,15 +587,16 @@ function renderActionLists(){
     </button>`;
   };
 
-  document.getElementById("coreActions").innerHTML = actionsCatalog.filter(a => a.group === "core").map(a => makeRow(a, bindings)).join("");
-  document.getElementById("menuActions").innerHTML = actionsCatalog.filter(a => a.group === "menu").map(a => makeRow(a, bindings)).join("");
+  const editable = a => !FIXED_B_ACTIONS.has(a.id);
+  document.getElementById("coreActions").innerHTML = actionsCatalog.filter(a => a.group === "core" && editable(a)).map(a => makeRow(a, bindings)).join("");
+  document.getElementById("menuActions").innerHTML = actionsCatalog.filter(a => a.group === "menu" && editable(a)).map(a => makeRow(a, bindings)).join("");
   const buildHost = document.getElementById("buildActions");
   if(buildHost){
     const groupPrefix = ["build_tool_", "build_river_", "build_hill_"][buildToolGroup];
     const order = {build_rotate:1, build_focus:2, build_reclaim:3,
       build_tool_1:4, build_tool_2:5, build_tool_3:6, build_tool_4:7, build_tool_cycle:8,
       build_undo:9, build_redo:10};
-    const groups = actionsCatalog.filter(a => a.group === "build").sort((a,b) =>
+    const groups = actionsCatalog.filter(a => a.group === "build" && editable(a)).sort((a,b) =>
       (order[a.id] ?? 99) - (order[b.id] ?? 99));
     buildHost.innerHTML = groups.map(a => {
       const isCurrent = buildMode && buildToolGroup > 0 && a.id.startsWith(groupPrefix);

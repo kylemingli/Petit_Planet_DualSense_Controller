@@ -181,6 +181,11 @@ ACTIONS_BY_ID: dict[str, ActionSpec] = {spec.id: spec for spec in ACTION_CATALOG
 
 DEFAULT_BINDINGS: dict[str, str] = {spec.id: spec.default_chord for spec in ACTION_CATALOG}
 
+# B 是固定系统键，不参与改键：短按=场景按钮/Esc（烹饪层），长按=Esc/复位。
+# phone/context_exit 存在普通 bindings，build_cancel 存在建造覆盖层，读盘/保存都锁死 east。
+FIXED_B_ACTIONS: frozenset[str] = frozenset({"phone", "context_exit", "build_cancel"})
+FIXED_B_CHORD = "east"
+
 # 建造模式的键位覆盖层：只记录与普通方案「不同」的动作。
 # 运行时 effective = 普通 bindings 叠加本表，因此普通改键（如 RT 使用工具）自动继承，
 # 建造专属键只在建造模式生效。空串表示在建造模式屏蔽该动作——因为十字键的
@@ -401,6 +406,8 @@ class BindingStore:
             for action_id, chord in raw_bindings.items():
                 if isinstance(action_id, str) and action_id in ACTIONS_BY_ID and isinstance(chord, str):
                     self.bindings[action_id] = normalize_chord(chord)
+        for action_id in ("phone", "context_exit"):
+            self.bindings[action_id] = FIXED_B_CHORD
         raw_swipes = raw.get("touchpad_swipes")
         if isinstance(raw_swipes, dict):
             for direction in ("up", "down", "left", "right"):
@@ -419,6 +426,7 @@ class BindingStore:
                     and isinstance(chord, str)
                 ):
                     self.build_overrides[action_id] = normalize_chord(chord)
+        self.build_overrides["build_cancel"] = FIXED_B_CHORD
         sanitize_incompatible_bindings(self.bindings)
 
     def _write_atomic(
@@ -500,6 +508,9 @@ class BindingStore:
                 if not isinstance(chord, str):
                     raise BindingValidationError(f"按键绑定「{action_id}」必须为字符串")
                 norm = normalize_chord(chord)
+                if action_id in ("phone", "context_exit"):
+                    # B 固定，不接受改键（旧配置/API 传入也按 B 默认值处理）。
+                    norm = FIXED_B_CHORD
                 # 自由叠加（搭积木）：一个键可被任意多个功能共用，重录某个功能
                 # 绝不触碰其他功能的绑定。默认方案只是出厂预设，用户可任意重组。
                 # 旧逻辑会在此自动清空占用同键的其他动作，导致默认叠加在 A 键的
@@ -518,7 +529,10 @@ class BindingStore:
                     continue
                 if not isinstance(chord, str):
                     raise BindingValidationError(f"建造键位「{action_id}」必须为字符串")
-                next_build[action_id] = normalize_chord(chord)
+                norm = normalize_chord(chord)
+                if action_id in FIXED_B_ACTIONS:
+                    norm = FIXED_B_CHORD
+                next_build[action_id] = norm
 
         if touchpad_swipes_patch:
             for direction, action_id in touchpad_swipes_patch.items():
