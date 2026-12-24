@@ -65,6 +65,22 @@ class ExploreStateTests(unittest.TestCase):
         self.assertFalse(layer.explore)
         self.assertFalse(layer.panel)
 
+    def test_explore_category_uses_explore_targets(self):
+        layer = CookingLayer()
+        layer.active = True
+        layer._explore = True
+        self.assertEqual(
+            layer.free_category_step(1),
+            cooking_layer.EXPLORE_CATEGORY_TARGETS[1],
+        )
+        free = CookingLayer()
+        free.active = True
+        free._free = True
+        self.assertEqual(
+            free.free_category_step(1),
+            cooking_layer.FREE_CATEGORY_TARGETS[1],
+        )
+
     def test_subpage_clear_removes_explore(self):
         layer = CookingLayer()
         layer.active = True

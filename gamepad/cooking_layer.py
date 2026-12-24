@@ -132,6 +132,10 @@ CATEGORY_TARGETS = (
 FREE_CATEGORY_TARGETS = tuple(
     (83 / 1680, y / 1050) for y in (236, 320, 407, 491, 575, 658, 751, 832)
 )
+# 探索菜肴层左分类栏整体比自由烹饪低一行（实测中心；LB+↑/↓ 自动单击）。
+EXPLORE_CATEGORY_TARGETS = tuple(
+    (83 / 1680, y / 1050) for y in (330, 414, 501, 585, 671, 762, 846, 928)
+)
 # 自由烹饪厨具：RB+← 只在 3 个厨具图标循环；RB+→ 独立点底部呼出/当前开/关。
 FREE_APPLIANCE_TARGETS = (
     (1007 / 1680, 828 / 1050),   # 煮锅/砂锅
@@ -734,13 +738,14 @@ class CookingLayer:
         with self._lock:
             if not self.active or not (self._free or self._explore):
                 return None
+            targets = EXPLORE_CATEGORY_TARGETS if self._explore else FREE_CATEGORY_TARGETS
             idx = self._free_category + (1 if delta > 0 else -1)
-            if idx < 0 or idx >= len(FREE_CATEGORY_TARGETS):
+            if idx < 0 or idx >= len(targets):
                 return None
             self._free_category = idx
             if self._panel_rows:
                 self._panel_cursor = (0, 0)
-            return FREE_CATEGORY_TARGETS[idx]
+            return targets[idx]
 
     def free_appliance_step(self) -> tuple[float, float] | None:
         """RB+←：自由烹饪 3 个厨具图标循环（不检测黄勾/弹窗）。"""
