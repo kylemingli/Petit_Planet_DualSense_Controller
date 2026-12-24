@@ -20,6 +20,7 @@ from .cooking_layer import (
     CLICK_SKILL,
     CLICK_PIN,
     CLICK_START,
+    EXPLORE_DETAIL,
     FREE_APPLIANCE_TOGGLE,
     COOK_RECIPE_CURSOR,
     PANEL_DEFAULT_CURSOR,
@@ -1098,9 +1099,10 @@ class Daemon:
                     self._cancel_cook_restore()
                     self._queue_cook_click(target, now)
                 if Button.DPAD_RIGHT in cmd.just_pressed:
-                    # LB+→：详情。
+                    # LB+→：详情；探索菜肴层的详情卡更低，使用探索层坐标。
                     self._cancel_cook_restore()
-                    self._queue_cook_click(PANEL_DETAIL, now)
+                    detail = EXPLORE_DETAIL if self.cooking.explore else PANEL_DETAIL
+                    self._queue_cook_click(detail, now)
                     self._schedule_cook_restore(now)
                 return out_tapped, out_held
             if Button.R1 not in cmd.pressed and Button.L1 not in cmd.pressed:

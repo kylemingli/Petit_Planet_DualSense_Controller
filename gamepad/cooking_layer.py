@@ -212,6 +212,8 @@ PANEL_PRESENT_TOL = 8
 PANEL_DEFAULT_CURSOR = PANEL_GRID_ROWS[0][0]
 # 食材面板详情卡“详情 ▸”按钮的固定中心（LB+→）。
 PANEL_DETAIL = (714 / 1680, 470 / 1050)
+# 探索菜肴层的详情卡更高，“详情 ▸”比自由烹饪低约 53px；只在探索层使用。
+EXPLORE_DETAIL = (714 / 1680, 523 / 1050)
 
 _TEMPLATE_CACHE: dict[str, object] = {}
 _DIGIT_CACHE: dict[str, bytes] = {}

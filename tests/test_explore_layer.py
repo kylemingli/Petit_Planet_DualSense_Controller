@@ -153,6 +153,52 @@ class ExploreRouteTests(unittest.TestCase):
         self.assertFalse(daemon.cooking.explore)
         self.assertFalse(daemon.cooking.panel)
 
+    def test_explore_lb_right_uses_explore_detail(self):
+        daemon = self._explore_daemon()
+        daemon._cook_click_queue.clear()
+        with mock.patch(
+            "gamepad.daemon.foreground_game_client", return_value=(0, 0, 1680, 1050)
+        ), mock.patch("gamepad.daemon.USER32", new=mock.Mock()), mock.patch.object(
+            daemon, "_schedule_cook_restore"
+        ):
+            daemon._route_cooking_input(
+                Command(
+                    pressed=frozenset({Button.L1, Button.DPAD_RIGHT}),
+                    just_pressed=frozenset({Button.DPAD_RIGHT}),
+                ),
+                set(),
+                set(),
+                1.0,
+            )
+        self.assertTrue(daemon._cook_click_queue)
+        _due, x, y = daemon._cook_click_queue[-1]
+        self.assertAlmostEqual(x, cooking_layer.EXPLORE_DETAIL[0])
+        self.assertAlmostEqual(y, cooking_layer.EXPLORE_DETAIL[1])
+
+    def test_free_lb_right_keeps_panel_detail(self):
+        daemon = self._explore_daemon()
+        daemon.cooking._explore = False
+        daemon.cooking._free = True
+        daemon._cook_click_queue.clear()
+        with mock.patch(
+            "gamepad.daemon.foreground_game_client", return_value=(0, 0, 1680, 1050)
+        ), mock.patch("gamepad.daemon.USER32", new=mock.Mock()), mock.patch.object(
+            daemon, "_schedule_cook_restore"
+        ):
+            daemon._route_cooking_input(
+                Command(
+                    pressed=frozenset({Button.L1, Button.DPAD_RIGHT}),
+                    just_pressed=frozenset({Button.DPAD_RIGHT}),
+                ),
+                set(),
+                set(),
+                1.0,
+            )
+        self.assertTrue(daemon._cook_click_queue)
+        _due, x, y = daemon._cook_click_queue[-1]
+        self.assertAlmostEqual(x, cooking_layer.PANEL_DETAIL[0])
+        self.assertAlmostEqual(y, cooking_layer.PANEL_DETAIL[1])
+
 
 if __name__ == "__main__":
     unittest.main()
