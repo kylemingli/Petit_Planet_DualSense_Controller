@@ -654,6 +654,10 @@ class CookingLayer:
         # _slot_dir: +1 下一个 / -1 上一个；到首尾停，不循环。
         self._slot_index = 0
         self._slot_dir = 1
+        # True=detect+tap slot immediately（普通面板/顶层）；False=only move cursor
+        # to the slot（free/explore），由 A 单击当前光标位置触发。
+        self._slot_click = True
+        self._slot_move: tuple[float, float] | None = None
         self._page_rows = 0
         # 自由烹饪子页（LT 切换）：左侧分类栏/食材面板 + 3 槽 + 厨具。
         self._free = False
@@ -746,6 +750,8 @@ class CookingLayer:
         self._panel_cand = None
         self._panel_force_reset = True
         self._slot_at = None
+        self._slot_move = None
+        self._slot_click = True
         self._free = False
         self._free_check_at = None
         self._free_check_until = 0.0
@@ -812,6 +818,8 @@ class CookingLayer:
             self._panel_cand = None
             self._slot_at = None
             self._slot_index = 0
+            self._slot_move = None
+            self._slot_click = True
             self._page_rows = 0
             self._free = False
             self._free_category = 0
@@ -853,23 +861,31 @@ class CookingLayer:
             self._panel_cells_until = 0.0
             self._panel_cand = None
             self._slot_at = None
+            self._slot_move = None
+            self._slot_click = True
             self._top_check_at = None
             self._top_check_confirm = 0
 
-    def request_next_slot(self, now: float | None = None) -> None:
-        """RB+↓：检测右侧食材槽并点击下一个（到最后一个停，不循环）。"""
+    def request_next_slot(self, now: float | None = None, click: bool = True) -> None:
+        """RB+↓：检测右侧食材槽并切到下一个（到最后一个停，不循环）。
+
+        click=True 时把光标移到槽位并立即点击；click=False 时只移动光标（悬停高亮），
+        由后续 A 单击当前光标位置触发。
+        """
         with self._lock:
             if not self.active or self._slot_at is not None or self._panel_cells_at is not None:
                 return
             self._slot_dir = 1
+            self._slot_click = click
             self._slot_at = time.monotonic() if now is None else now
 
-    def request_prev_slot(self, now: float | None = None) -> None:
-        """RB+↑：检测右侧食材槽并点击上一个（到第一个停，不循环）。"""
+    def request_prev_slot(self, now: float | None = None, click: bool = True) -> None:
+        """RB+↑：检测右侧食材槽并切到上一个（到第一个停，不循环）。"""
         with self._lock:
             if not self.active or self._slot_at is not None or self._panel_cells_at is not None:
                 return
             self._slot_dir = -1
+            self._slot_click = click
             self._slot_at = time.monotonic() if now is None else now
 
     def request_panel_minus(self, now: float | None = None) -> None:
@@ -959,6 +975,12 @@ class CookingLayer:
         with self._lock:
             click, self._click = self._click, None
         return click
+
+    def take_slot_move(self) -> tuple[float, float] | None:
+        """取走待执行的槽位“仅移动光标”目标（不产生点击）。"""
+        with self._lock:
+            target, self._slot_move = self._slot_move, None
+        return target
 
     def take_report(self) -> str:
         with self._lock:
@@ -1144,6 +1166,7 @@ class CookingLayer:
             with self._lock:
                 self._slot_at = None
                 direction = self._slot_dir
+                click = self._slot_click
             image = self._grab()
             if image is not None:
                 w, h = image.size
@@ -1164,29 +1187,35 @@ class CookingLayer:
                             else:
                                 idx = -1
                         if idx >= 0:
-                            self._click = (slots[idx][0] / w, slots[idx][1] / h)
-                            self._panel = True
-                            if self._explore:
-                                # 探索层切槽：左侧面板一直在，不走 _panel_present 确认；
-                                # 否则锚点不匹配会把 _panel/_panel_rows 清掉，导致上下/滚轮失效。
-                                self._panel_rows = [list(row) for row in EXPLORE_GRID_ROWS]
-                                self._panel_cursor = (0, 0)
-                                self._panel_cursor_reset = True
-                                self._panel_force_reset = False
-                                self._panel_cells_at = None
-                                self._panel_cells_until = 0.0
-                                self._page_rows = len(EXPLORE_GRID_ROWS)
+                            target = (slots[idx][0] / w, slots[idx][1] / h)
+                            if click:
+                                self._click = target
+                                self._panel = True
+                                if self._explore:
+                                    # 探索层切槽：左侧面板一直在，不走 _panel_present 确认；
+                                    # 否则锚点不匹配会把 _panel/_panel_rows 清掉，导致上下/滚轮失效。
+                                    self._panel_rows = [list(row) for row in EXPLORE_GRID_ROWS]
+                                    self._panel_cursor = (0, 0)
+                                    self._panel_cursor_reset = True
+                                    self._panel_force_reset = False
+                                    self._panel_cells_at = None
+                                    self._panel_cells_until = 0.0
+                                    self._page_rows = len(EXPLORE_GRID_ROWS)
+                                else:
+                                    self._panel_rows = []
+                                    self._panel_cursor = (0, 0)
+                                    self._panel_cursor_reset = False
+                                    self._panel_force_reset = True
+                                    self._panel_cells_at = now + PANEL_OPEN_DELAY
+                                    self._panel_cells_until = now + PANEL_OPEN_DELAY + PANEL_OPEN_TIMEOUT
+                                self._panel_minus_at = None
+                                self._panel_minus_click = None
+                                self._panel_sig = b""
+                                self._panel_cand = None
                             else:
-                                self._panel_rows = []
-                                self._panel_cursor = (0, 0)
-                                self._panel_cursor_reset = False
-                                self._panel_force_reset = True
-                                self._panel_cells_at = now + PANEL_OPEN_DELAY
-                                self._panel_cells_until = now + PANEL_OPEN_DELAY + PANEL_OPEN_TIMEOUT
-                            self._panel_minus_at = None
-                            self._panel_minus_click = None
-                            self._panel_sig = b""
-                            self._panel_cand = None
+                                # 自由/探索层：只移动光标到槽位（悬停高亮），不点击；
+                                # 由 A 单击当前光标位置触发重选/删除。
+                                self._slot_move = target
                         self._slot_dir = 1
             return
         if active and panel and cells_at is not None and now >= cells_at:

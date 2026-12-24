@@ -1083,11 +1083,12 @@ class Daemon:
                 return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.DPAD_DOWN in cmd.just_pressed:
                 self._cancel_cook_restore()
-                self.cooking.request_next_slot(now)
+                # 自由/探索层：只移动光标到槽位，不点击；由 A 单击当前光标触发。
+                self.cooking.request_next_slot(now, click=False)
                 return out_tapped, out_held
             if Button.R1 in cmd.pressed and Button.DPAD_UP in cmd.just_pressed:
                 self._cancel_cook_restore()
-                self.cooking.request_prev_slot(now)
+                self.cooking.request_prev_slot(now, click=False)
                 return out_tapped, out_held
             if Button.L1 in cmd.pressed:
                 if Button.DPAD_UP in cmd.just_pressed:
@@ -1511,6 +1512,9 @@ class Daemon:
             cooking_active = self.cooking.active
             if cooking_active:
                 # 数量数字识别完成后，worker 交来 −/+ 目标；排进点击队列。
+                slot_move = self.cooking.take_slot_move()
+                if slot_move is not None:
+                    self._set_cursor_norm(slot_move[0], slot_move[1])
                 click = self.cooking.take_click()
                 if click is not None:
                     self._queue_cook_click(click, now)

@@ -119,6 +119,26 @@ class ExploreStateTests(unittest.TestCase):
         self.assertIsNotNone(target)
         self.assertEqual(wheel, 0)
 
+    def test_explore_slot_move_only_sets_cursor_without_click(self):
+        layer = CookingLayer()
+        layer.enabled = True
+        layer.active = True
+        layer._explore = True
+        layer._panel = True
+        rows = [list(row) for row in cooking_layer.EXPLORE_GRID_ROWS]
+        layer._panel_rows = rows
+        layer._grab = lambda: Image.new("RGB", (1680, 1050), (0, 0, 0))
+        layer.request_next_slot(0.0, click=False)
+        with mock.patch.object(
+            cooking_layer, "_slot_centers", return_value=[(100, 200), (300, 400)]
+        ):
+            layer.tick(1.0)
+        self.assertIsNone(layer.take_click())
+        self.assertEqual(layer.take_slot_move(), (100 / 1680, 200 / 1050))
+        self.assertEqual(layer._panel_rows, rows)
+        self.assertEqual(layer._slot_index, 1)
+        self.assertIsNone(layer._panel_cells_at)
+
     def test_explore_category_uses_explore_targets(self):
         layer = CookingLayer()
         layer.active = True
@@ -180,6 +200,47 @@ class ExploreRouteTests(unittest.TestCase):
             1.0,
         )
         self.assertIsNotNone(daemon.cooking._explore_check_at)
+
+    def test_explore_slot_keys_are_move_only(self):
+        daemon = self._explore_daemon()
+        with mock.patch.object(daemon.cooking, "request_next_slot") as nxt, \
+                mock.patch.object(daemon.cooking, "request_prev_slot") as prev:
+            daemon._route_cooking_input(
+                Command(
+                    pressed=frozenset({Button.R1, Button.DPAD_DOWN}),
+                    just_pressed=frozenset({Button.DPAD_DOWN}),
+                ),
+                set(),
+                set(),
+                1.0,
+            )
+            daemon._route_cooking_input(
+                Command(
+                    pressed=frozenset({Button.R1, Button.DPAD_UP}),
+                    just_pressed=frozenset({Button.DPAD_UP}),
+                ),
+                set(),
+                set(),
+                2.0,
+            )
+        nxt.assert_called_once_with(1.0, click=False)
+        prev.assert_called_once_with(2.0, click=False)
+
+    def test_free_slot_keys_are_move_only(self):
+        daemon = self._explore_daemon()
+        daemon.cooking._explore = False
+        daemon.cooking._free = True
+        with mock.patch.object(daemon.cooking, "request_next_slot") as nxt:
+            daemon._route_cooking_input(
+                Command(
+                    pressed=frozenset({Button.R1, Button.DPAD_DOWN}),
+                    just_pressed=frozenset({Button.DPAD_DOWN}),
+                ),
+                set(),
+                set(),
+                1.0,
+            )
+        nxt.assert_called_once_with(1.0, click=False)
 
     def test_explore_reuses_free_panel_mapping(self):
         daemon = self._explore_daemon()
