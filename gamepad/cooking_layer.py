@@ -1144,16 +1144,27 @@ class CookingLayer:
                         if idx >= 0:
                             self._click = (slots[idx][0] / w, slots[idx][1] / h)
                             self._panel = True
-                            self._panel_rows = []
-                            self._panel_cursor = (0, 0)
-                            self._panel_cursor_reset = False
+                            if self._explore:
+                                # 探索层切槽：左侧面板一直在，不走 _panel_present 确认；
+                                # 否则锚点不匹配会把 _panel/_panel_rows 清掉，导致上下/滚轮失效。
+                                self._panel_rows = [list(row) for row in EXPLORE_GRID_ROWS]
+                                self._panel_cursor = (0, 0)
+                                self._panel_cursor_reset = True
+                                self._panel_force_reset = False
+                                self._panel_cells_at = None
+                                self._panel_cells_until = 0.0
+                                self._page_rows = len(EXPLORE_GRID_ROWS)
+                            else:
+                                self._panel_rows = []
+                                self._panel_cursor = (0, 0)
+                                self._panel_cursor_reset = False
+                                self._panel_force_reset = True
+                                self._panel_cells_at = now + PANEL_OPEN_DELAY
+                                self._panel_cells_until = now + PANEL_OPEN_DELAY + PANEL_OPEN_TIMEOUT
                             self._panel_minus_at = None
                             self._panel_minus_click = None
                             self._panel_sig = b""
-                            self._panel_force_reset = True
                             self._panel_cand = None
-                            self._panel_cells_at = now + PANEL_OPEN_DELAY
-                            self._panel_cells_until = now + PANEL_OPEN_DELAY + PANEL_OPEN_TIMEOUT
                         self._slot_dir = 1
             return
         if active and panel and cells_at is not None and now >= cells_at:

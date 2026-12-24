@@ -65,6 +65,27 @@ class ExploreStateTests(unittest.TestCase):
         self.assertFalse(layer.explore)
         self.assertFalse(layer.panel)
 
+    def test_explore_slot_switch_keeps_explore_grid(self):
+        layer = CookingLayer()
+        layer.enabled = True
+        layer.active = True
+        layer._explore = True
+        layer._panel = True
+        layer._panel_rows = [list(row) for row in cooking_layer.EXPLORE_GRID_ROWS]
+        layer._slot_at = 0.0
+        layer._slot_dir = 1
+        layer._grab = lambda: Image.new("RGB", (1680, 1050), (0, 0, 0))
+        with mock.patch.object(
+            cooking_layer, "_slot_centers", return_value=[(100, 200), (300, 400)]
+        ):
+            layer.tick(1.0)
+        self.assertTrue(layer.panel)
+        self.assertEqual(layer._panel_rows, [list(row) for row in cooking_layer.EXPLORE_GRID_ROWS])
+        self.assertIsNone(layer._panel_cells_at)
+        target, wheel = layer.panel_nav(0, 1)
+        self.assertIsNotNone(target)
+        self.assertEqual(wheel, 0)
+
     def test_explore_category_uses_explore_targets(self):
         layer = CookingLayer()
         layer.active = True
