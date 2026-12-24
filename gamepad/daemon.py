@@ -23,6 +23,7 @@ from .cooking_layer import (
     EXPLORE_DETAIL,
     FREE_APPLIANCE_TOGGLE,
     COOK_RECIPE_CURSOR,
+    EXPLORE_DEFAULT_CURSOR,
     PANEL_DEFAULT_CURSOR,
     PANEL_DETAIL,
     CookingLayer,
@@ -1498,8 +1499,9 @@ class Daemon:
                 # 烹饪层：全部自定义（固定坐标点击），长按 B = Esc 退出。
                 self._dialogue_stick_moving = False
                 if self.cooking.take_panel_cursor_reset():
-                    # 面板打开/切槽完成后，系统光标放到首行首格。
-                    self._set_cursor_norm(PANEL_DEFAULT_CURSOR[0], PANEL_DEFAULT_CURSOR[1])
+                    # 面板打开/切槽完成后，系统光标放到首行首格；探索层首行是旧网格第 2 行。
+                    cursor = EXPLORE_DEFAULT_CURSOR if self.cooking.explore else PANEL_DEFAULT_CURSOR
+                    self._set_cursor_norm(cursor[0], cursor[1])
                 tapped, held = self._route_cooking_input(cmd, tapped, held, now)
                 menu_click = False
             else:

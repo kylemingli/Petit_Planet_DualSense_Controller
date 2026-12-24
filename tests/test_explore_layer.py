@@ -50,7 +50,8 @@ class ExploreStateTests(unittest.TestCase):
         self.assertTrue(layer.explore)
         self.assertFalse(layer.free)
         self.assertTrue(layer.panel)
-        self.assertEqual(len(layer._panel_rows), 8)
+        self.assertEqual(len(layer._panel_rows), len(cooking_layer.EXPLORE_GRID_ROWS))
+        self.assertEqual(layer._panel_rows[0][0], cooking_layer.EXPLORE_DEFAULT_CURSOR)
 
     def test_request_explore_check_keeps_top_without_features(self):
         layer = CookingLayer()
@@ -92,7 +93,7 @@ class ExploreRouteTests(unittest.TestCase):
         cooking.active = True
         cooking._explore = True
         cooking._panel = True
-        cooking._panel_rows = [list(row) for row in cooking_layer.PANEL_GRID_ROWS]
+        cooking._panel_rows = [list(row) for row in cooking_layer.EXPLORE_GRID_ROWS]
         return daemon
 
     def test_top_rb_a_schedules_explore_check(self):
@@ -174,6 +175,31 @@ class ExploreRouteTests(unittest.TestCase):
         _due, x, y = daemon._cook_click_queue[-1]
         self.assertAlmostEqual(x, cooking_layer.EXPLORE_DETAIL[0])
         self.assertAlmostEqual(y, cooking_layer.EXPLORE_DETAIL[1])
+
+    def test_explore_top_edge_up_and_bottom_edge_down_send_wheel(self):
+        daemon = self._explore_daemon()
+        daemon.cooking._panel_cursor = (0, 0)
+        out = set()
+        daemon._free_dpad_step(
+            Command(
+                pressed=frozenset({Button.DPAD_UP}),
+                just_pressed=frozenset({Button.DPAD_UP}),
+            ),
+            out,
+            1.0,
+        )
+        self.assertIn("wheel_up", out)
+        daemon.cooking._panel_cursor = (len(cooking_layer.EXPLORE_GRID_ROWS) - 1, 0)
+        out = set()
+        daemon._free_dpad_step(
+            Command(
+                pressed=frozenset({Button.DPAD_DOWN}),
+                just_pressed=frozenset({Button.DPAD_DOWN}),
+            ),
+            out,
+            2.0,
+        )
+        self.assertIn("wheel_down", out)
 
     def test_free_lb_right_keeps_panel_detail(self):
         daemon = self._explore_daemon()

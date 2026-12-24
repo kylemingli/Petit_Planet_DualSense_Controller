@@ -210,6 +210,10 @@ PANEL_PRESENT_POINTS = (
 PANEL_PRESENT_TOL = 8
 # 面板默认光标：首行首格 (178,224)。
 PANEL_DEFAULT_CURSOR = PANEL_GRID_ROWS[0][0]
+# 探索层材料列表顶行从旧网格第 2 行开始（旧第 1 行在探索层是标题/空槽位置），
+# 只对探索层生效；其余行保持原行距，不新增底部行（底部可滚动到）。
+EXPLORE_GRID_ROWS = PANEL_GRID_ROWS[1:]
+EXPLORE_DEFAULT_CURSOR = EXPLORE_GRID_ROWS[0][0]
 # 食材面板详情卡“详情 ▸”按钮的固定中心（LB+→）。
 PANEL_DETAIL = (714 / 1680, 470 / 1050)
 # 探索菜肴层的详情卡更高，“详情 ▸”比自由烹饪低约 53px；只在探索层使用。
@@ -1024,12 +1028,12 @@ class CookingLayer:
                         self._explore = True
                         self._free = False
                         self._panel = True
-                        self._panel_rows = [list(row) for row in PANEL_GRID_ROWS]
+                        self._panel_rows = [list(row) for row in EXPLORE_GRID_ROWS]
                         self._panel_cursor = (0, 0)
                         self._panel_cursor_reset = True
                         self._panel_force_reset = False
                         self._panel_cand = None
-                        self._page_rows = 8
+                        self._page_rows = len(EXPLORE_GRID_ROWS)
                         self._free_category = 0
                         self._free_appliance = 0
                         self._slot_at = None
@@ -1159,12 +1163,13 @@ class CookingLayer:
                 ok = _panel_present(image, w, h)
             if ok:
                 with self._lock:
-                    self._panel_rows = [list(row) for row in PANEL_GRID_ROWS]
+                    rows = EXPLORE_GRID_ROWS if self._explore else PANEL_GRID_ROWS
+                    self._panel_rows = [list(row) for row in rows]
                     self._panel_cursor = (0, 0)
                     self._panel_cursor_reset = True
                     self._panel_force_reset = False
                     self._panel_cand = None
-                    self._page_rows = 8
+                    self._page_rows = len(rows)
             elif now >= self._panel_cells_until:
                 with self._lock:
                     self._panel = False
