@@ -433,8 +433,8 @@ def _components(on: bytearray, W: int, H: int):
 def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
     """检测右侧食材槽圆心（2~4 个），按 y 从上到下排序。
 
-    有内容的槽用亮色圆环；空“?”槽的圆环不一定够亮，但内部固定是暗绿圆形，
-    两种特征都收集后再合并去重。不判断高亮/当前槽。
+    有内容的槽用亮色圆环；探索层空槽内部是暗绿圆形；自由烹饪层空槽内部是
+    暗灰火焰圆形。三种特征都收集后再合并去重。不判断高亮/当前槽。
     """
     try:
         sx, sy = w / 1680.0, h / 1050.0
@@ -447,6 +447,7 @@ def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
             return []
         on = bytearray(W * H)
         green = bytearray(W * H)
+        gray = bytearray(W * H)
         px = rgb.load()
         for yy in range(H):
             row = yy * W
@@ -456,16 +457,19 @@ def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
                     on[row + xx] = 1
                 if abs(r - 56) <= 25 and abs(g - 99) <= 25 and abs(b - 90) <= 25:
                     green[row + xx] = 1
+                if abs(r - 59) <= 20 and abs(g - 53) <= 20 and abs(b - 50) <= 20:
+                    gray[row + xx] = 1
         out = []
         for minx, miny, maxx, maxy, _area in _components(on, W, H):
             bw, bh = maxx - minx + 1, maxy - miny + 1
             if 76 * sx <= bw <= 120 * sx and 76 * sy <= bh <= 120 * sy:
                 out.append((x0 + (minx + maxx) // 2, y0 + (miny + maxy) // 2))
         min_area = 1500 * sx * sy
-        for minx, miny, maxx, maxy, area in _components(green, W, H):
-            bw, bh = maxx - minx + 1, maxy - miny + 1
-            if 55 * sx <= bw <= 110 * sx and 55 * sy <= bh <= 110 * sy and area >= min_area:
-                out.append((x0 + (minx + maxx) // 2, y0 + (miny + maxy) // 2))
+        for mask in (green, gray):
+            for minx, miny, maxx, maxy, area in _components(mask, W, H):
+                bw, bh = maxx - minx + 1, maxy - miny + 1
+                if 55 * sx <= bw <= 110 * sx and 55 * sy <= bh <= 110 * sy and area >= min_area:
+                    out.append((x0 + (minx + maxx) // 2, y0 + (miny + maxy) // 2))
         out.sort(key=lambda p: p[1])
         dedup = []
         for x, y in out:

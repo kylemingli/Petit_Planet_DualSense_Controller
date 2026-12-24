@@ -47,6 +47,15 @@ class SlotDetectionTests(unittest.TestCase):
             self.assertEqual([y for _x, y in centers], ys)
             self.assertTrue(all(x == 1581 for x, _y in centers))
 
+    def test_free_flame_empty_slots_detected(self):
+        image = Image.new("RGB", (1680, 1050), (0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        ys = [342, 464, 586, 707]
+        for y in ys:
+            draw.ellipse((1581 - 42, y - 42, 1581 + 42, y + 42), fill=(59, 53, 50))
+        centers = cooking_layer._slot_centers(image, 1680, 1050)
+        self.assertEqual([y for _x, y in centers], ys)
+
     def test_bright_ring_slots_detected(self):
         image = Image.new("RGB", (1680, 1050), (0, 0, 0))
         draw = ImageDraw.Draw(image)
