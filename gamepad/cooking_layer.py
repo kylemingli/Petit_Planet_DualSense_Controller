@@ -51,6 +51,11 @@
   * RB+↑/↓ = 食材槽 上/下（3 槽；到首尾停）
   * RB+← = 3 个厨具循环（煮锅/砂锅→烤箱→榨汁机）；RB+→ = 独立开/关
     厨具弹窗（点底部呼出/当前）；不检测黄勾/弹窗；LB+← 空
+- 探索菜肴子层（独立于自由烹饪）：
+  * 入口：烹饪顶层 RB+A 点击后，同时识别顶部“探索菜肴”标题和右下“食材不足”
+    按钮（连续两帧）才进入；进入后复用自由烹饪的网格/分类/槽/厨具/详情/
+    A 加/RB+X 减/RB+A 开始/RT；LT 不参与切换；短按 B 回烹饪顶层（清 _explore），
+    长按 B 强制复位到普通层
   * 自由烹饪没有菜品数量；LT = 退出自由烹饪
 - 右摇杆仍移动鼠标；层内屏蔽移动、触控板等其它输入；RT 按住左键整个烹饪层有效。
 """
@@ -93,6 +98,16 @@ _FEATURES = (
     ("X", FEATURE_BOXES["X"], T.X_SIZE, T.X_B64),
 )
 
+# 探索菜肴层进入特征：顶部“探索菜肴”标题 + 右下“食材不足”按钮，两个都命中才算进入。
+EXPLORE_FEATURE_BOXES = {
+    "EXPLORE_TITLE": (176 / 1680, 24 / 1050, 266 / 1680, 50 / 1050),
+    "EXPLORE_LACK": (1458 / 1680, 952 / 1050, 1580 / 1680, 998 / 1050),
+}
+_EXPLORE_FEATURES = (
+    ("EXPLORE_TITLE", EXPLORE_FEATURE_BOXES["EXPLORE_TITLE"], T.EXPLORE_TITLE_SIZE, T.EXPLORE_TITLE_B64),
+    ("EXPLORE_LACK", EXPLORE_FEATURE_BOXES["EXPLORE_LACK"], T.EXPLORE_LACK_SIZE, T.EXPLORE_LACK_B64),
+)
+
 # ---- 固定坐标点击目标（参考分辨率 1680x1050）----
 CLICK_POWER = (1420 / 1680, 42 / 1050)
 CLICK_FREE = (70 / 1680, 1005 / 1050)
@@ -132,6 +147,11 @@ TOP_CHECK_DELAY = 0.3
 TOP_CHECK_INTERVAL = 0.1
 TOP_CHECK_CONFIRM = 2
 TOP_CHECK_TIMEOUT = 1.0
+# RB+A 点击后判断是否进入探索菜肴层：等界面切换，连续两帧两个特征都命中。
+EXPLORE_CHECK_DELAY = 0.4
+EXPLORE_CHECK_INTERVAL = 0.1
+EXPLORE_CHECK_CONFIRM = 2
+EXPLORE_CHECK_TIMEOUT = 1.5
 
 # 数量气泡搜索区域（黄色气泡；x 随滑块移动，y 固定）
 BUBBLE_BOX = (990 / 1680, 916 / 1050, 1290 / 1680, 960 / 1050)
@@ -243,6 +263,26 @@ def feature_hits(rgb) -> int:
         return _feature_hits(gray, w, h)
     except Exception:
         return 0
+
+
+def explore_layer_present(rgb) -> bool:
+    """探索菜肴层：顶部“探索菜肴”标题和右下“食材不足”按钮都命中。"""
+    if rgb is None:
+        return False
+    try:
+        gray = rgb.convert("L")
+        w, h = gray.size
+        for name, box, size, b64 in _EXPLORE_FEATURES:
+            if not _ncc(
+                gray,
+                _box_px(w, h, box),
+                _feature_template(name, size, b64),
+                FEATURE_NCC_MIN,
+            ):
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def _plus_disabled(rgb, w: int, h: int) -> bool:
@@ -595,6 +635,12 @@ class CookingLayer:
         self._top_check_at: float | None = None
         self._top_check_until = 0.0
         self._top_check_confirm = 0
+        # 探索菜肴子层（RB+A 点击后识别）：独立子层，内部映射复用自由烹饪，
+        # LT 不参与切换，短按 B 回烹饪顶层，长按 B 强制复位。
+        self._explore = False
+        self._explore_check_at: float | None = None
+        self._explore_check_until = 0.0
+        self._explore_check_confirm = 0
         self._reported = ""
 
     @property
@@ -608,6 +654,10 @@ class CookingLayer:
     @property
     def free(self) -> bool:
         return self._free
+
+    @property
+    def explore(self) -> bool:
+        return self._explore
 
     def request_free(self, now: float | None = None) -> None:
         """LT：切进/切出自由烹饪；等左侧分类栏出现/消失后再确认。"""
@@ -635,8 +685,22 @@ class CookingLayer:
             self._top_check_until = now2 + TOP_CHECK_TIMEOUT
             self._top_check_confirm = 0
 
+    def request_explore_check(self, now: float | None = None) -> None:
+        """烹饪顶层 RB+A 点击后：判断是否进入探索菜肴层。
+
+        只有同时命中“探索菜肴”标题和“食材不足”按钮才置 _explore，并复用
+        自由烹饪的网格/分类/槽/厨具映射；否则保持顶层（开始烹饪/食材不足）。
+        """
+        with self._lock:
+            if not self.active:
+                return
+            now2 = time.monotonic() if now is None else now
+            self._explore_check_at = now2 + EXPLORE_CHECK_DELAY
+            self._explore_check_until = now2 + EXPLORE_CHECK_TIMEOUT
+            self._explore_check_confirm = 0
+
     def _clear_subpage_locked(self) -> None:
-        """清掉食材面板/自由烹饪子状态，回到烹饪顶层映射（调用方持锁）。"""
+        """清掉食材面板/自由烹饪/探索菜肴子状态，回到烹饪顶层映射（调用方持锁）。"""
         self._qty_at = None
         self._click = None
         self._panel = False
@@ -655,11 +719,14 @@ class CookingLayer:
         self._free_check_until = 0.0
         self._top_check_at = None
         self._top_check_confirm = 0
+        self._explore = False
+        self._explore_check_at = None
+        self._explore_check_confirm = 0
 
     def free_category_step(self, delta: int) -> tuple[float, float] | None:
         """LB+↑/↓：自由烹饪左分类栏上/下一个；到首尾停；切换后网格光标回第一格。"""
         with self._lock:
-            if not self.active or not self._free:
+            if not self.active or not (self._free or self._explore):
                 return None
             idx = self._free_category + (1 if delta > 0 else -1)
             if idx < 0 or idx >= len(FREE_CATEGORY_TARGETS):
@@ -672,7 +739,7 @@ class CookingLayer:
     def free_appliance_step(self) -> tuple[float, float] | None:
         """RB+←：自由烹饪 3 个厨具图标循环（不检测黄勾/弹窗）。"""
         with self._lock:
-            if not self.active or not self._free:
+            if not self.active or not (self._free or self._explore):
                 return None
             idx = self._free_appliance % len(FREE_APPLIANCE_TARGETS)
             self._free_appliance = (idx + 1) % len(FREE_APPLIANCE_TARGETS)
@@ -722,6 +789,10 @@ class CookingLayer:
             self._top_check_at = None
             self._top_check_until = 0.0
             self._top_check_confirm = 0
+            self._explore = False
+            self._explore_check_at = None
+            self._explore_check_until = 0.0
+            self._explore_check_confirm = 0
 
     def leave_panel(self) -> None:
         """RB+A 点“开始烹饪”后：立刻退出食材面板/自由烹饪，回烹饪顶层。
@@ -730,9 +801,12 @@ class CookingLayer:
         回到顶层映射，期间继续屏蔽 F 的层检测。
         """
         with self._lock:
-            if not self._panel and not self._free:
+            if not self._panel and not self._free and not self._explore:
                 return
             self._free = False
+            self._explore = False
+            self._explore_check_at = None
+            self._explore_check_confirm = 0
             self._free_check_at = None
             self._panel = False
             self._panel_rows = []
@@ -878,6 +952,8 @@ class CookingLayer:
             free_check_until = self._free_check_until
             top_check_at = self._top_check_at
             top_check_until = self._top_check_until
+            explore_check_at = self._explore_check_at
+            explore_check_until = self._explore_check_until
         if pending is not None:
             if now - pending < ENTRY_DELAY:
                 return
@@ -921,6 +997,10 @@ class CookingLayer:
                         self._top_check_at = None
                         self._top_check_until = 0.0
                         self._top_check_confirm = 0
+                        self._explore = False
+                        self._explore_check_at = None
+                        self._explore_check_until = 0.0
+                        self._explore_check_confirm = 0
                         self._reported = "cook_enter"
                 return
             if hits is not None:
@@ -929,6 +1009,41 @@ class CookingLayer:
                 with self._lock:
                     self._pending_at = None
                     self._confirm = 0
+            return
+        if active and explore_check_at is not None and now >= explore_check_at:
+            with self._lock:
+                self._explore_check_at = None
+            image = self._grab()
+            present = explore_layer_present(image) if image is not None else False
+            with self._lock:
+                if present:
+                    self._explore_check_confirm += 1
+                    if self._explore_check_confirm >= EXPLORE_CHECK_CONFIRM:
+                        self._explore = True
+                        self._free = False
+                        self._panel = True
+                        self._panel_rows = [list(row) for row in PANEL_GRID_ROWS]
+                        self._panel_cursor = (0, 0)
+                        self._panel_cursor_reset = True
+                        self._panel_force_reset = False
+                        self._panel_cand = None
+                        self._page_rows = 8
+                        self._free_category = 0
+                        self._free_appliance = 0
+                        self._slot_at = None
+                        self._slot_index = 0
+                        self._slot_dir = 1
+                        self._explore_check_at = None
+                        self._explore_check_confirm = 0
+                        self._free_check_at = None
+                        self._top_check_at = None
+                        return
+                else:
+                    self._explore_check_confirm = 0
+                if now < explore_check_until:
+                    self._explore_check_at = now + EXPLORE_CHECK_INTERVAL
+                else:
+                    self._explore_check_confirm = 0
             return
         if active and top_check_at is not None and now >= top_check_at:
             with self._lock:
@@ -964,6 +1079,7 @@ class CookingLayer:
                 if present:
                     with self._lock:
                         self._free = True
+                        self._explore = False
                         self._panel = True
                         self._panel_rows = [list(row) for row in PANEL_GRID_ROWS]
                         self._panel_cursor = (0, 0)

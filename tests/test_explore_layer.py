@@ -1,0 +1,158 @@
+"""探索菜肴层：入口特征、状态切换与内部映射回归。"""
+from __future__ import annotations
+
+import base64
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PIL import Image
+
+import gamepad.cooking_layer as cooking_layer
+from gamepad.bindings import BindingStore
+from gamepad.cooking_layer import CookingLayer
+from gamepad.daemon import Daemon, Hub
+from gamepad.engine import Command, ConfigStore
+from gamepad.model import Button
+
+
+class ExploreFeatureTests(unittest.TestCase):
+    def test_both_explore_features_required(self):
+        image = Image.new("RGB", (1680, 1050), (0, 0, 0))
+        for _name, box, size, b64 in cooking_layer._EXPLORE_FEATURES:
+            raw = zlib.decompress(base64.b64decode(b64))
+            template = Image.frombytes("L", size, raw).convert("RGB")
+            x0 = int(1680 * box[0])
+            y0 = int(1050 * box[1])
+            image.paste(template, (x0, y0))
+        self.assertTrue(cooking_layer.explore_layer_present(image))
+        self.assertFalse(
+            cooking_layer.explore_layer_present(Image.new("RGB", (1680, 1050), (0, 0, 0)))
+        )
+
+
+class ExploreStateTests(unittest.TestCase):
+    def test_request_explore_check_sets_state_after_two_frames(self):
+        layer = CookingLayer()
+        layer.enabled = True
+        layer.active = True
+        layer._grab = lambda: Image.new("RGB", (1680, 1050), (0, 0, 0))
+        with mock.patch.object(cooking_layer, "explore_layer_present", return_value=True):
+            layer.request_explore_check(0.0)
+            layer.tick(0.4)
+            self.assertFalse(layer.explore)
+            layer.tick(0.5)
+        self.assertTrue(layer.explore)
+        self.assertFalse(layer.free)
+        self.assertTrue(layer.panel)
+        self.assertEqual(len(layer._panel_rows), 8)
+
+    def test_request_explore_check_keeps_top_without_features(self):
+        layer = CookingLayer()
+        layer.enabled = True
+        layer.active = True
+        layer._grab = lambda: Image.new("RGB", (1680, 1050), (0, 0, 0))
+        with mock.patch.object(cooking_layer, "explore_layer_present", return_value=False):
+            layer.request_explore_check(0.0)
+            layer.tick(0.4)
+            layer.tick(0.5)
+        self.assertFalse(layer.explore)
+        self.assertFalse(layer.panel)
+
+    def test_subpage_clear_removes_explore(self):
+        layer = CookingLayer()
+        layer.active = True
+        layer._explore = True
+        layer._panel = True
+        layer._clear_subpage_locked()
+        self.assertFalse(layer.explore)
+        self.assertFalse(layer.panel)
+
+
+class ExploreRouteTests(unittest.TestCase):
+    def _daemon(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Daemon(
+            hub=Hub(),
+            fps=60,
+            store=BindingStore(path=Path(tmp.name) / "bindings.json"),
+            config_store=ConfigStore(path=Path(tmp.name) / "config.json"),
+        )
+
+    def _explore_daemon(self):
+        daemon = self._daemon()
+        cooking = daemon.cooking
+        cooking.set_enabled(True)
+        cooking.active = True
+        cooking._explore = True
+        cooking._panel = True
+        cooking._panel_rows = [list(row) for row in cooking_layer.PANEL_GRID_ROWS]
+        return daemon
+
+    def test_top_rb_a_schedules_explore_check(self):
+        daemon = self._daemon()
+        daemon.cooking.set_enabled(True)
+        daemon.cooking.active = True
+        daemon._route_cooking_input(
+            Command(
+                pressed=frozenset({Button.R1, Button.SOUTH}),
+                just_pressed=frozenset({Button.SOUTH}),
+            ),
+            set(),
+            set(),
+            1.0,
+        )
+        self.assertIsNotNone(daemon.cooking._explore_check_at)
+
+    def test_explore_reuses_free_panel_mapping(self):
+        daemon = self._explore_daemon()
+        daemon._route_cooking_input(
+            Command(
+                pressed=frozenset({Button.R1, Button.WEST}),
+                just_pressed=frozenset({Button.WEST}),
+            ),
+            set(),
+            set(),
+            1.0,
+        )
+        self.assertIsNotNone(daemon.cooking._panel_minus_at)
+
+    def test_explore_ignores_lt_and_keeps_state(self):
+        daemon = self._explore_daemon()
+        daemon.cooking._free_check_at = None
+        daemon._route_cooking_input(
+            Command(
+                pressed=frozenset({Button.L2}),
+                just_pressed=frozenset({Button.L2}),
+            ),
+            set(),
+            set(),
+            1.0,
+        )
+        self.assertTrue(daemon.cooking.explore)
+        self.assertIsNone(daemon.cooking._free_check_at)
+        self.assertEqual(daemon._cook_click_queue, [])
+
+    def test_explore_rb_a_start_leaves_explore(self):
+        daemon = self._explore_daemon()
+        daemon._route_cooking_input(
+            Command(
+                pressed=frozenset({Button.R1, Button.SOUTH}),
+                just_pressed=frozenset({Button.SOUTH}),
+            ),
+            set(),
+            set(),
+            1.0,
+        )
+        self.assertFalse(daemon.cooking.explore)
+        self.assertFalse(daemon.cooking.panel)
+
+
+if __name__ == "__main__":
+    unittest.main()

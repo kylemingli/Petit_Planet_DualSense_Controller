@@ -1041,10 +1041,10 @@ class Daemon:
         if Button.SOUTH in cmd.just_pressed and Button.R1 not in cmd.pressed:
             # A = 鼠标左键单击：confirm_click 在 sink 里输出 mouse_left tap。
             out_tapped.add("confirm_click")
-        if self.cooking.free:
-            # ---- 自由烹饪子页 ----
-            if Button.L2 in cmd.just_pressed:
-                # LT：退出自由烹饪，回烹饪顶层。
+        if self.cooking.free or self.cooking.explore:
+            # ---- 自由烹饪 / 探索菜肴子页（探索层复用同一套内部映射）----
+            if Button.L2 in cmd.just_pressed and self.cooking.free:
+                # LT：仅自由烹饪层退出，回烹饪顶层；探索层 LT 不处理。
                 self._cancel_cook_restore()
                 self._free_edge_dir = 0
                 self._queue_cook_click(CLICK_FREE, now)
@@ -1172,6 +1172,8 @@ class Daemon:
             self._queue_cook_click(CLICK_START, now)
             self._schedule_cook_restore(now, point)
             self.exit_check.cancel()
+            # 点击后判断：若进入探索菜肴层，再切到探索层映射（复用自由烹饪内部映射）。
+            self.cooking.request_explore_check(now)
         if Button.R1 in cmd.pressed and Button.WEST in cmd.just_pressed:
             target = self.cooking.cycle_category()
             if target is not None:
