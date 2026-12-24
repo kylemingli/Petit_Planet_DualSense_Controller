@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import gamepad.cooking_layer as cooking_layer
 from gamepad.bindings import BindingStore
@@ -34,6 +34,30 @@ class ExploreFeatureTests(unittest.TestCase):
         self.assertFalse(
             cooking_layer.explore_layer_present(Image.new("RGB", (1680, 1050), (0, 0, 0)))
         )
+
+
+class SlotDetectionTests(unittest.TestCase):
+    def test_empty_slots_two_to_four(self):
+        for ys in ([475, 597], [418, 540, 662], [342, 464, 586, 707]):
+            image = Image.new("RGB", (1680, 1050), (0, 0, 0))
+            draw = ImageDraw.Draw(image)
+            for y in ys:
+                draw.ellipse((1581 - 42, y - 42, 1581 + 42, y + 42), fill=(56, 99, 90))
+            centers = cooking_layer._slot_centers(image, 1680, 1050)
+            self.assertEqual([y for _x, y in centers], ys)
+            self.assertTrue(all(x == 1581 for x, _y in centers))
+
+    def test_bright_ring_slots_detected(self):
+        image = Image.new("RGB", (1680, 1050), (0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        for y in (475, 597):
+            draw.ellipse(
+                (1581 - 46, y - 46, 1581 + 46, y + 46),
+                outline=(246, 241, 210),
+                width=4,
+            )
+        centers = cooking_layer._slot_centers(image, 1680, 1050)
+        self.assertEqual([y for _x, y in centers], [475, 597])
 
 
 class ExploreStateTests(unittest.TestCase):

@@ -174,8 +174,9 @@ CONFIRM_FRAMES = 2
 QTY_DELAY = 0.15
 
 # ---- 食材面板（烹饪顶层按 RB+↓ 点击右侧食材槽后左侧出现）----
-# 右侧食材槽：亮色圆环（2 个或 3 个槽，y 位置随数量不同，需检测）
-SLOT_REGION = (1490 / 1680, 330 / 1050, 1680 / 1680, 760 / 1050)
+# 右侧食材槽：2~4 个槽，数量和 y 位置随菜谱不同；空槽为暗绿圆心 + 灰环，
+# 有内容槽为亮色圆环。4 槽时最上面的槽顶约 300，区域上移到 250。
+SLOT_REGION = (1490 / 1680, 250 / 1050, 1680 / 1680, 760 / 1050)
 # 面板物品格子（4 列圆形图标）识别区域
 CELL_REGION = (125 / 1680, 180 / 1050, 490 / 1680, 1010 / 1050)
 # 格子底色识别：与面板奶油底色 (236,234,212) 的差 > 30 且亮度 > 70。
@@ -430,7 +431,11 @@ def _components(on: bytearray, W: int, H: int):
 
 
 def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
-    """检测右侧食材槽圆心（2 个或 3 个），按 y 从上到下排序。"""
+    """检测右侧食材槽圆心（2~4 个），按 y 从上到下排序。
+
+    有内容的槽用亮色圆环；空“?”槽的圆环不一定够亮，但内部固定是暗绿圆形，
+    两种特征都收集后再合并去重。不判断高亮/当前槽。
+    """
     try:
         sx, sy = w / 1680.0, h / 1050.0
         x0 = int(round(SLOT_REGION[0] * w))
@@ -441,6 +446,7 @@ def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
         if W <= 0 or H <= 0:
             return []
         on = bytearray(W * H)
+        green = bytearray(W * H)
         px = rgb.load()
         for yy in range(H):
             row = yy * W
@@ -448,13 +454,25 @@ def _slot_centers(rgb, w: int, h: int) -> list[tuple[int, int]]:
                 r, g, b = px[x0 + xx, y0 + yy]
                 if r > 225 and g > 220 and b > 205:
                     on[row + xx] = 1
+                if abs(r - 56) <= 25 and abs(g - 99) <= 25 and abs(b - 90) <= 25:
+                    green[row + xx] = 1
         out = []
         for minx, miny, maxx, maxy, _area in _components(on, W, H):
             bw, bh = maxx - minx + 1, maxy - miny + 1
             if 76 * sx <= bw <= 120 * sx and 76 * sy <= bh <= 120 * sy:
                 out.append((x0 + (minx + maxx) // 2, y0 + (miny + maxy) // 2))
+        min_area = 1500 * sx * sy
+        for minx, miny, maxx, maxy, area in _components(green, W, H):
+            bw, bh = maxx - minx + 1, maxy - miny + 1
+            if 55 * sx <= bw <= 110 * sx and 55 * sy <= bh <= 110 * sy and area >= min_area:
+                out.append((x0 + (minx + maxx) // 2, y0 + (miny + maxy) // 2))
         out.sort(key=lambda p: p[1])
-        return out
+        dedup = []
+        for x, y in out:
+            if any(abs(x - ox) <= 20 and abs(y - oy) <= 20 for ox, oy in dedup):
+                continue
+            dedup.append((x, y))
+        return dedup
     except Exception:
         return []
 
