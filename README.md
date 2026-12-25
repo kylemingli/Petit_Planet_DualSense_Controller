@@ -3,9 +3,9 @@
 > **仓库**：`Petit_Planet_DualSense_Controller`  
 > 《星布谷地》（*Petit Planet*）多协议原生手柄适配工作台（Windows EXE + Android APK）：USB/蓝牙直连 DualSense（含触控板四向手势与分半鼠标双模）、Xbox/国产手柄与 Switch Pro，内置 30 项全键位与 `LB/L1` 组合键防误触录制。
 
-> **本仓库（fork）**：基于上游 [chixialiangkong/Petit_Planet_DualSense_Controller](https://github.com/chixialiangkong/Petit_Planet_DualSense_Controller) 的 **V1.3.2** 独立维护分支，**不跟随上游 2.x 迭代**。本分支的改动见 [CHANGELOG.md](CHANGELOG.md) 顶部「1.32.4-test.10」条目。
+> **本仓库（fork）**：基于上游 [chixialiangkong/Petit_Planet_DualSense_Controller](https://github.com/chixialiangkong/Petit_Planet_DualSense_Controller) 的 **V1.3.2** 独立维护分支，**不跟随上游 2.x 迭代**。本分支的改动见 [CHANGELOG.md](CHANGELOG.md) 顶部「1.32.5」条目。
 
-> **当前版本：v1.32.4-test.10（2026-12-24，自由/探索槽位只移光标）** — 基于上游 v1.3.2：建造层自动进出（`Y`→`K` 进 / 长按 `B`→`Esc` 出）、建造层 `LB` 按住右键、十字键四向 `1/2/3/4`、`B` 短按取消、遥望星空（键盘 `Y`）、星球建设改 `RB+Y`、工作台暗色主题；F 键测试截图；对话层（F 触发识别、模板识别 Esc/QCE/背包、胶囊坐标跳转、左摇杆不屏蔽、事件驱动不连续采样）；烹饪层（菜谱栏、食材面板 8×4 固定网格、自由烹饪、厨具/数量/槽、RT 按住左键）；本测试版新增**探索菜肴层**：烹饪顶层 RB+A 点击后识别顶部“探索菜肴”标题 + 右下“食材不足”按钮，进入后复用自由烹饪的键位映射，独立于自由烹饪。`B` 固定不参与改键；建造/烹饪层短按 `B` = `Esc` + 统一主界面检查，长按 `B` = 无条件强制复位到普通层映射。详见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本：v1.32.5（2026-12-25，稳定版）** — 基于上游 v1.3.2：建造层自动进出（`Y`→`K` 进 / 长按 `B`→`Esc` 出）、建造层 `LB` 按住右键、十字键四向 `1/2/3/4`、`B` 短按取消、遥望星空（键盘 `Y`）、星球建设改 `RB+Y`、工作台暗色主题；F 键测试截图；对话层（F 触发识别、模板识别 Esc/QCE/背包、胶囊坐标跳转、左摇杆不屏蔽、事件驱动不连续采样）；烹饪层（菜谱栏、食材面板 8×4 固定网格、自由烹饪、厨具/数量/槽、RT 按住左键）；本版新增**探索菜肴层**：烹饪顶层 RB+A 点击后识别顶部“探索菜肴”标题 + 右下“食材不足”按钮，进入后复用自由烹饪的键位映射，独立于自由烹饪。`B` 固定不参与改键；建造/烹饪层短按 `B` = `Esc` + 统一主界面检查，长按 `B` = 无条件强制复位到普通层映射。详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -126,7 +126,7 @@
 
 ### Windows 独立版（`PetitPad.exe`）
 
-1. 下载本 Release 的 `PetitPad_v1.32.4.exe` 并直接双击；
+1. 下载本 Release 的 `PetitPad_v1.32.5.exe` 并直接双击；
 2. 程序内置 UAC 管理员清单（`requireAdministrator`），可确保向 HoYoPlay 管理员权限启动的 `PetitPlanet.exe` 正常送达键鼠输入（无 Windows UIPI 拦截）；
 3. 自动以 Edge / Chrome 无边框应用窗口打开工作台，无黑框控制台；按 `F8` 可随时暂停/恢复映射，左侧栏底部电源按钮可一键退出后台服务。
 
